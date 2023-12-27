@@ -480,6 +480,7 @@ static int sm8150_platform_probe(struct platform_device *pdev)
 
 static const struct of_device_id snd_sm8150_dt_match[] = {
 	{.compatible = "qcom,sm8150-sndcard"},
+	{.compatible = "qcom,sc8180x-sndcard"},
 	{}
 };
 
