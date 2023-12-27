@@ -480,7 +480,7 @@
 		reg = <0x2c>;
 		hid-descr-addr = <0x20>;
 
-		interrupts-extended = <&tlmm 24 IRQ_TYPE_LEVEL_LOW>;
+		interrupts-extended = <&tlmm 24 IRQ_TYPE_EDGE_FALLING>;
 
 		pinctrl-0 = <&tp_int_default>;
 		pinctrl-names = "default";
