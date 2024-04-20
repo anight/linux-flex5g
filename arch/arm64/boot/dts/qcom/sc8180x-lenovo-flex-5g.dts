@@ -208,7 +208,7 @@
 
 	vreg_spkr_bat: regulator-speaker-bat {
 		compatible = "regulator-fixed";
-		regulator-name = "vreg_s4a_1p8";
+		regulator-name = "vreg_speaker_bat";
 
 		gpio = <&wcdgpio 4 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
