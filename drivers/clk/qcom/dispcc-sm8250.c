@@ -1251,10 +1251,50 @@ static const struct of_device_id disp_cc_sm8250_match_table[] = {
 };
 MODULE_DEVICE_TABLE(of, disp_cc_sm8250_match_table);
 
+/*
+ * Debug aid: "dispcc_nopark" on the kernel command line keeps the shared RCGs
+ * at their bootloader configuration instead of parking them on XO at
+ * registration. Parking starves the firmware-configured display pipeline, so
+ * the EFI framebuffer goes black the moment this driver probes. With the
+ * option set, efifb/earlycon stay usable until the msm driver takes over.
+ */
+static bool disp_cc_nopark;
+#ifndef MODULE
+static int __init disp_cc_nopark_setup(char *str)
+{
+	disp_cc_nopark = true;
+	return 1;
+}
+__setup("dispcc_nopark", disp_cc_nopark_setup);
+#endif
+
 static int disp_cc_sm8250_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
 	int ret;
+
+	if (disp_cc_nopark) {
+		static struct clk_rcg2 * const shared[] = {
+			&disp_cc_mdss_ahb_clk_src,
+			&disp_cc_mdss_mdp_clk_src,
+			&disp_cc_mdss_rot_clk_src,
+			&disp_cc_mdss_vsync_clk_src,
+		};
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(shared); i++) {
+			struct clk_init_data *init;
+
+			/* the init data is const, so substitute a copy */
+			init = devm_kmemdup(&pdev->dev, shared[i]->clkr.hw.init,
+					    sizeof(*init), GFP_KERNEL);
+			if (!init)
+				return -ENOMEM;
+			init->ops = &clk_rcg2_shared_no_init_park_ops;
+			shared[i]->clkr.hw.init = init;
+		}
+		dev_info(&pdev->dev, "dispcc_nopark: not parking shared RCGs\n");
+	}
 
 	ret = devm_pm_runtime_enable(&pdev->dev);
 	if (ret)
