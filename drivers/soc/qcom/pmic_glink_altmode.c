@@ -443,7 +443,6 @@ static void pmic_glink_altmode_sc8180xp_notify(struct pmic_glink_altmode *altmod
 	hpd_state = FIELD_GET(SC8180X_HPD_STATE_MASK, notification);
 	hpd_irq = FIELD_GET(SC8180X_HPD_IRQ_MASK, notification);
 
-	svid = mux == 2 ? USB_TYPEC_DP_SID : 0;
 
 	if (port >= ARRAY_SIZE(altmode->ports) || !altmode->ports[port].altmode) {
 		dev_dbg(altmode->dev, "notification on undefined port %d\n", port);
@@ -453,6 +452,18 @@ static void pmic_glink_altmode_sc8180xp_notify(struct pmic_glink_altmode *altmod
 	altmode->notified = true;
 
 	alt_port = &altmode->ports[port];
+	/*
+	 * An unplug is reported as mux = 0 without any DisplayPort marker. Keep
+	 * the SVID in that case so that the worker delivers the HPD-low event.
+	 */
+	if (mux == MUX_CTRL_STATE_DP4LN || mux == MUX_CTRL_STATE_USB3_DP ||
+	    (mux == MUX_CTRL_STATE_NO_CONN && alt_port->svid == USB_TYPEC_DP_SID))
+		svid = USB_TYPEC_DP_SID;
+	else
+		svid = 0;
+	if (mux == MUX_CTRL_STATE_NO_CONN)
+		hpd_state = 0;
+
 	alt_port->orientation = pmic_glink_altmode_orientation(orientation);
 	alt_port->svid = svid;
 	/* same encoding as the MUX_CTRL_STATE_* values of newer firmware */
