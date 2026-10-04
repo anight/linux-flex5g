@@ -875,9 +875,66 @@ static bool swrm_wait_for_frame_gen_enabled(struct qcom_swrm_ctrl *ctrl)
 
 	dev_err(ctrl->dev, "%s: link status not %s\n", __func__,
 		comp_sts & SWRM_FRM_GEN_ENABLED ? "connected" : "disconnected");
+	{
+		/* FLEX5G DEBUG */
+		u32 hw = 0, cfg = 0, bus = 0, mcp = 0, par = 0, frm = 0, en = 0, ist = 0;
+
+		ctrl->reg_read(ctrl, SWRM_COMP_HW_VERSION, &hw);
+		ctrl->reg_read(ctrl, SWRM_COMP_CFG_ADDR, &cfg);
+		ctrl->reg_read(ctrl, SWRM_MCP_BUS_CTRL, &bus);
+		ctrl->reg_read(ctrl, SWRM_MCP_CFG_ADDR, &mcp);
+		ctrl->reg_read(ctrl, SWRM_COMP_PARAMS, &par);
+		ctrl->reg_read(ctrl, SWRM_MCP_FRAME_CTRL_BANK_ADDR(0), &frm);
+		ctrl->reg_read(ctrl, SWRM_ENUMERATOR_CFG_ADDR, &en);
+		ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_STATUS], &ist);
+		dev_err(ctrl->dev, "DBG sts=%#x hw=%#x cfg=%#x busctl=%#x mcpcfg=%#x params=%#x frame=%#x enum=%#x irq=%#x\n",
+			comp_sts, hw, cfg, bus, mcp, par, frm, en, ist);
+	}
 
 	return false;
 }
+
+/* FLEX5G DEBUG: sysfs attribute flex_dbg on the controller device */
+static ssize_t flex_dbg_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+	u32 sts = 0, cfg = 0, mcp = 0, slv = 0, ist = 0, frm = 0, fifo = 0, id1, id2;
+	int i, n;
+
+	pm_runtime_get_sync(dev);
+	ctrl->reg_read(ctrl, SWRM_COMP_STATUS, &sts);
+	ctrl->reg_read(ctrl, SWRM_COMP_CFG_ADDR, &cfg);
+	ctrl->reg_read(ctrl, SWRM_MCP_STATUS, &mcp);
+	ctrl->reg_read(ctrl, SWRM_MCP_SLV_STATUS, &slv);
+	ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_STATUS], &ist);
+	ctrl->reg_read(ctrl, SWRM_MCP_FRAME_CTRL_BANK_ADDR(0), &frm);
+	ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_CMD_FIFO_STATUS], &fifo);
+	n = sysfs_emit(buf, "comp_sts=%#x cfg=%#x mcp_sts=%#x slv_sts=%#x irq=%#x frame=%#x fifo=%#x\n",
+		       sts, cfg, mcp, slv, ist, frm, fifo);
+	for (i = 1; i <= 4; i++) {
+		id1 = id2 = 0;
+		ctrl->reg_read(ctrl, SWRM_ENUMERATOR_SLAVE_DEV_ID_1(i), &id1);
+		ctrl->reg_read(ctrl, SWRM_ENUMERATOR_SLAVE_DEV_ID_2(i), &id2);
+		n += sysfs_emit_at(buf, n, "enum[%d]=%08x %08x\n", i, id2, id1);
+	}
+	pm_runtime_put(dev);
+	return n;
+}
+
+static ssize_t flex_dbg_store(struct device *dev, struct device_attribute *attr,
+			      const char *buf, size_t count)
+{
+	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+	u32 reg, val;
+
+	if (sscanf(buf, "%x %x", &reg, &val) != 2)
+		return -EINVAL;
+	pm_runtime_get_sync(dev);
+	ctrl->reg_write(ctrl, reg, val);
+	pm_runtime_put(dev);
+	return count;
+}
+static DEVICE_ATTR_RW(flex_dbg);
 
 static int qcom_swrm_init(struct qcom_swrm_ctrl *ctrl)
 {
@@ -1645,6 +1702,15 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 
 	ctrl->reg_read(ctrl, SWRM_COMP_HW_VERSION, &ctrl->version);
 
+	/*
+	 * The v1.3.0 controller (inside WCD934x) never restarts frame generation
+	 * after a bus clock stop: COMP_STATUS stays at 0x8 and all slaves remain
+	 * unattached. Use the reset-and-reinit resume path from the start, not
+	 * only once a slave has been enumerated.
+	 */
+	if (ctrl->version <= SWRM_VERSION_1_3_0)
+		ctrl->clock_stop_not_supported = true;
+
 	ret = devm_request_threaded_irq(dev, ctrl->irq, NULL,
 					qcom_swrm_irq_handler,
 					IRQF_TRIGGER_RISING |
@@ -1673,6 +1739,8 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 		ctrl->reg_read(ctrl, SWRM_COMP_MASTER_ID, &val);
 		ctrl->bus.controller_id = val;
 	}
+
+	device_create_file(dev, &dev_attr_flex_dbg);
 
 	ret = sdw_bus_master_add(&ctrl->bus, dev, dev->fwnode);
 	if (ret) {
