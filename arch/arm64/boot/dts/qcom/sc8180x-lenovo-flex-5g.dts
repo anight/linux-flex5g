@@ -496,14 +496,24 @@
 	};
 };
 
-/* ENE embedded controller at 0x70 (Fn lock, battery SMBus, UCSI); no driver yet */
 &i2c9 {
 	clock-frequency = <400000>;
 
-	pinctrl-0 = <&i2c9_active>, <&ec_int_default>;
+	pinctrl-0 = <&i2c9_active>;
 	pinctrl-names = "default";
 
 	status = "okay";
+
+	/* same protocol as the Yoga C630 EC; here only keyboard and posture */
+	embedded-controller@70 {
+		compatible = "lenovo,flex-5g-ec";
+		reg = <0x70>;
+
+		interrupts-extended = <&tlmm 8 IRQ_TYPE_LEVEL_LOW>;
+
+		pinctrl-0 = <&ec_int_default>;
+		pinctrl-names = "default";
+	};
 };
 
 &mdss {
