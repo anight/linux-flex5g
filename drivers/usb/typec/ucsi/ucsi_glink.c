@@ -60,6 +60,8 @@ struct __packed ucsi_notify_ind_msg {
 	u32                     reserved;
 };
 
+#define UCSI_GLINK_REGISTER_RETRIES	60
+
 struct pmic_glink_ucsi {
 	struct device *dev;
 
@@ -73,7 +75,8 @@ struct pmic_glink_ucsi {
 	struct mutex lock;	/* protects concurrent access to PMIC Glink interface */
 
 	struct work_struct notify_work;
-	struct work_struct register_work;
+	struct delayed_work register_work;
+	unsigned int register_tries;
 	spinlock_t state_lock;
 	bool ucsi_registered;
 	bool pd_running;
@@ -312,7 +315,8 @@ static void pmic_glink_ucsi_notify(struct work_struct *work)
 
 static void pmic_glink_ucsi_register(struct work_struct *work)
 {
-	struct pmic_glink_ucsi *ucsi = container_of(work, struct pmic_glink_ucsi, register_work);
+	struct pmic_glink_ucsi *ucsi = container_of(to_delayed_work(work), struct pmic_glink_ucsi,
+						      register_work);
 	unsigned long flags;
 	bool pd_running;
 
@@ -321,12 +325,24 @@ static void pmic_glink_ucsi_register(struct work_struct *work)
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
 
 	if (!ucsi->ucsi_registered && pd_running) {
-		ucsi_register(ucsi->ucsi);
+		/*
+		 * Right after the remote processor comes up the firmware may
+		 * not be ready yet and report UCSI version 0 (seen on SC8180X,
+		 * Lenovo Flex 5G). Keep trying for a while instead of giving up.
+		 */
+		if (ucsi_register(ucsi->ucsi)) {
+			if (ucsi->register_tries++ < UCSI_GLINK_REGISTER_RETRIES)
+				schedule_delayed_work(&ucsi->register_work, HZ);
+			else
+				dev_err(ucsi->dev, "UCSI registration failed\n");
+			return;
+		}
 		ucsi->ucsi_registered = true;
 	} else if (ucsi->ucsi_registered && !pd_running) {
 		ucsi_unregister(ucsi->ucsi);
 		ucsi->ucsi_registered = false;
 	}
+	ucsi->register_tries = 0;
 }
 
 static void pmic_glink_ucsi_callback(const void *data, size_t len, void *priv)
@@ -355,7 +371,7 @@ static void pmic_glink_ucsi_pdr_notify(void *priv, int state)
 	spin_lock_irqsave(&ucsi->state_lock, flags);
 	ucsi->pd_running = (state == SERVREG_SERVICE_STATE_UP);
 	spin_unlock_irqrestore(&ucsi->state_lock, flags);
-	schedule_work(&ucsi->register_work);
+	mod_delayed_work(system_dfl_wq, &ucsi->register_work, 0);
 }
 
 static void pmic_glink_ucsi_destroy(void *data)
@@ -364,7 +380,7 @@ static void pmic_glink_ucsi_destroy(void *data)
 
 	/* Drain the work items before ucsi_destroy() frees the ucsi instance */
 	cancel_work_sync(&ucsi->notify_work);
-	cancel_work_sync(&ucsi->register_work);
+	cancel_delayed_work_sync(&ucsi->register_work);
 
 	/* Protect to make sure we're not in a middle of a transaction from a glink callback */
 	mutex_lock(&ucsi->lock);
@@ -406,7 +422,7 @@ static int pmic_glink_ucsi_probe(struct auxiliary_device *adev,
 	dev_set_drvdata(dev, ucsi);
 
 	INIT_WORK(&ucsi->notify_work, pmic_glink_ucsi_notify);
-	INIT_WORK(&ucsi->register_work, pmic_glink_ucsi_register);
+	INIT_DELAYED_WORK(&ucsi->register_work, pmic_glink_ucsi_register);
 	init_completion(&ucsi->read_ack);
 	init_completion(&ucsi->write_ack);
 	spin_lock_init(&ucsi->state_lock);
@@ -473,7 +489,7 @@ static void pmic_glink_ucsi_remove(struct auxiliary_device *adev)
 
 	/* Callbacks can queue work until devres releases the client */
 	disable_work_sync(&ucsi->notify_work);
-	disable_work_sync(&ucsi->register_work);
+	disable_delayed_work_sync(&ucsi->register_work);
 
 	/* register_work may have unregistered the instance already */
 	if (ucsi->ucsi_registered) {
