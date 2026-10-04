@@ -54,6 +54,18 @@ config EC_HUAWEI_GAOKUN
 
 	  Say M or Y here to include this support.
 
+config EC_LENOVO_FLEX_5G
+	tristate "Lenovo Flex 5G Fn lock and posture switch"
+	depends on EC_LENOVO_YOGA_C630
+	depends on INPUT
+	help
+	  Sub-driver of the Lenovo Yoga C630 Embedded Controller driver for the
+	  Lenovo Flex 5G, whose EC uses the same protocol. It handles the
+	  keyboard's Fn lock (Fn+Esc and a sysfs attribute) and reports the
+	  laptop/tent/tablet posture as a tablet-mode switch.
+
+	  Say M or Y here to include this support.
+
 config EC_LENOVO_YOGA_C630
 	tristate "Lenovo Yoga C630 Embedded Controller driver"
 	depends on ARCH_QCOM || COMPILE_TEST

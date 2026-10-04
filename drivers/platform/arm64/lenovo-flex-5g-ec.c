@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Lenovo Flex 5G: keyboard Fn lock and posture (laptop/tent/tablet) reporting.
+ *
+ * The embedded controller is protocol compatible with the one in the Yoga
+ * C630, so this is a sub-driver of lenovo-yoga-c630. The register and command
+ * values come from the ACPI tables (GIO0._L08 event handler).
+ */
+#include <linux/auxiliary_bus.h>
+#include <linux/bits.h>
+#include <linux/cleanup.h>
+#include <linux/device.h>
+#include <linux/input.h>
+#include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/notifier.h>
+#include <linux/platform_data/lenovo-yoga-c630.h>
+
+/* 0: laptop, 1: tent/stand, 2: tablet */
+#define FLEX5G_EC_REG_POSTURE		0x01
+
+#define FLEX5G_EC_REG_KBD		0x1c
+/* set: the top row sends the media keys, F1-F12 need Fn (power-on default) */
+#define FLEX5G_EC_KBD_HOTKEYS		BIT(7)
+
+/* LED register behind command 0x4e (read) / 0x4d (write), selected by 0x42 */
+#define FLEX5G_EC_CMD_SELECT		0x42
+#define FLEX5G_EC_CMD_LED_READ		0x4e
+#define FLEX5G_EC_CMD_LED_WRITE		0x4d
+#define FLEX5G_EC_LED_BANK		0x02
+#define FLEX5G_EC_LED_REG		0xa0
+#define FLEX5G_EC_LED_FN_LOCK		BIT(5)
+
+struct flex5g_ec {
+	struct yoga_c630_ec *ec;
+	struct device *dev;
+	struct input_dev *idev;
+	struct notifier_block nb;
+	struct mutex lock;	/* serialises the Fn lock sequence */
+};
+
+static int flex5g_ec_get_fn_lock(struct flex5g_ec *fec)
+{
+	int val = yoga_c630_ec_read8(fec->ec, FLEX5G_EC_REG_KBD);
+
+	if (val < 0)
+		return val;
+
+	return !(val & FLEX5G_EC_KBD_HOTKEYS);
+}
+
+static int flex5g_ec_set_fn_lock(struct flex5g_ec *fec, bool on)
+{
+	u8 select[] = { FLEX5G_EC_CMD_SELECT, FLEX5G_EC_LED_BANK };
+	u8 led_rd[] = { FLEX5G_EC_CMD_LED_READ, FLEX5G_EC_LED_REG };
+	u8 led_wr[] = { FLEX5G_EC_CMD_LED_WRITE, FLEX5G_EC_LED_REG, 0 };
+	u8 led;
+	int val;
+	int ret;
+
+	guard(mutex)(&fec->lock);
+
+	val = yoga_c630_ec_read8(fec->ec, FLEX5G_EC_REG_KBD);
+	if (val < 0)
+		return val;
+
+	val &= ~FLEX5G_EC_KBD_HOTKEYS;
+	if (!on)
+		val |= FLEX5G_EC_KBD_HOTKEYS;
+
+	ret = yoga_c630_ec_write8(fec->ec, FLEX5G_EC_REG_KBD, val);
+	if (ret)
+		return ret;
+
+	/* the indicator follows the same sequence as the ACPI handler */
+	ret = yoga_c630_ec_command(fec->ec, select, sizeof(select), NULL, 0);
+	if (ret)
+		return ret;
+
+	ret = yoga_c630_ec_command(fec->ec, led_rd, sizeof(led_rd), &led, 1);
+	if (ret)
+		return ret;
+
+	led &= ~FLEX5G_EC_LED_FN_LOCK;
+	if (!on)
+		led |= FLEX5G_EC_LED_FN_LOCK;
+	led_wr[2] = led;
+
+	ret = yoga_c630_ec_command(fec->ec, select, sizeof(select), NULL, 0);
+	if (ret)
+		return ret;
+
+	return yoga_c630_ec_command(fec->ec, led_wr, sizeof(led_wr), NULL, 0);
+}
+
+static void flex5g_ec_report_posture(struct flex5g_ec *fec)
+{
+	int val = yoga_c630_ec_read8(fec->ec, FLEX5G_EC_REG_POSTURE);
+
+	if (val < 0) {
+		dev_err(fec->dev, "failed to read posture: %d\n", val);
+		return;
+	}
+
+	dev_dbg(fec->dev, "posture %d\n", val);
+
+	/* in tent and tablet posture the keyboard faces away from the user */
+	input_report_switch(fec->idev, SW_TABLET_MODE, val != 0);
+	input_sync(fec->idev);
+}
+
+static int flex5g_ec_notify(struct notifier_block *nb, unsigned long event, void *data)
+{
+	struct flex5g_ec *fec = container_of(nb, struct flex5g_ec, nb);
+	int ret;
+
+	switch (event) {
+	case LENOVO_EC_EVENT_POSTURE:
+		flex5g_ec_report_posture(fec);
+		break;
+	case LENOVO_EC_EVENT_FN_LOCK:
+		/* Fn+Esc: the EC only reports the key, the host does the switch */
+		ret = flex5g_ec_get_fn_lock(fec);
+		if (ret >= 0)
+			ret = flex5g_ec_set_fn_lock(fec, !ret);
+		if (ret < 0)
+			dev_err(fec->dev, "failed to toggle Fn lock: %d\n", ret);
+		else
+			sysfs_notify(&fec->dev->kobj, NULL, "fn_lock");
+		break;
+	default:
+		dev_dbg(fec->dev, "event %#lx\n", event);
+		break;
+	}
+
+	return NOTIFY_OK;
+}
+
+static ssize_t fn_lock_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	struct flex5g_ec *fec = dev_get_drvdata(dev);
+	int ret = flex5g_ec_get_fn_lock(fec);
+
+	if (ret < 0)
+		return ret;
+
+	return sysfs_emit(buf, "%d\n", ret);
+}
+
+static ssize_t fn_lock_store(struct device *dev, struct device_attribute *attr,
+			     const char *buf, size_t count)
+{
+	struct flex5g_ec *fec = dev_get_drvdata(dev);
+	bool on;
+	int ret;
+
+	ret = kstrtobool(buf, &on);
+	if (ret)
+		return ret;
+
+	ret = flex5g_ec_set_fn_lock(fec, on);
+
+	return ret ? ret : count;
+}
+static DEVICE_ATTR_RW(fn_lock);
+
+static struct attribute *flex5g_ec_attrs[] = {
+	&dev_attr_fn_lock.attr,
+	NULL
+};
+ATTRIBUTE_GROUPS(flex5g_ec);
+
+static void flex5g_ec_unregister_notify(void *data)
+{
+	struct flex5g_ec *fec = data;
+
+	yoga_c630_ec_unregister_notify(fec->ec, &fec->nb);
+}
+
+static int flex5g_ec_probe(struct auxiliary_device *adev,
+			   const struct auxiliary_device_id *id)
+{
+	struct device *dev = &adev->dev;
+	struct flex5g_ec *fec;
+	int ret;
+
+	fec = devm_kzalloc(dev, sizeof(*fec), GFP_KERNEL);
+	if (!fec)
+		return -ENOMEM;
+
+	fec->ec = adev->dev.platform_data;
+	fec->dev = dev;
+	ret = devm_mutex_init(dev, &fec->lock);
+	if (ret)
+		return ret;
+	dev_set_drvdata(dev, fec);
+
+	fec->idev = devm_input_allocate_device(dev);
+	if (!fec->idev)
+		return -ENOMEM;
+
+	fec->idev->name = "Lenovo Flex 5G EC";
+	fec->idev->phys = "lenovo-flex-5g-ec/input0";
+	fec->idev->id.bustype = BUS_I2C;
+	input_set_capability(fec->idev, EV_SW, SW_TABLET_MODE);
+
+	ret = input_register_device(fec->idev);
+	if (ret)
+		return ret;
+
+	fec->nb.notifier_call = flex5g_ec_notify;
+	ret = yoga_c630_ec_register_notify(fec->ec, &fec->nb);
+	if (ret)
+		return ret;
+
+	ret = devm_add_action_or_reset(dev, flex5g_ec_unregister_notify, fec);
+	if (ret)
+		return ret;
+
+	flex5g_ec_report_posture(fec);
+
+	return 0;
+}
+
+static const struct auxiliary_device_id flex5g_ec_id_table[] = {
+	{ .name = YOGA_C630_MOD_NAME "." YOGA_C630_DEV_FLEX5G, },
+	{}
+};
+MODULE_DEVICE_TABLE(auxiliary, flex5g_ec_id_table);
+
+static struct auxiliary_driver flex5g_ec_driver = {
+	.name = YOGA_C630_DEV_FLEX5G,
+	.id_table = flex5g_ec_id_table,
+	.probe = flex5g_ec_probe,
+	.driver = {
+		.dev_groups = flex5g_ec_groups,
+	},
+};
+module_auxiliary_driver(flex5g_ec_driver);
+
+MODULE_DESCRIPTION("Lenovo Flex 5G Fn lock and posture switch");
+MODULE_LICENSE("GPL");

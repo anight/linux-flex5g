@@ -16,9 +16,13 @@ struct notifier_block;
 
 #define YOGA_C630_DEV_UCSI	"ucsi"
 #define YOGA_C630_DEV_PSY	"psy"
+#define YOGA_C630_DEV_FLEX5G	"flex5g"
 
 int yoga_c630_ec_read8(struct yoga_c630_ec *ec, u8 addr);
 int yoga_c630_ec_read16(struct yoga_c630_ec *ec, u8 addr);
+int yoga_c630_ec_write8(struct yoga_c630_ec *ec, u8 addr, u8 val);
+int yoga_c630_ec_command(struct yoga_c630_ec *ec, const u8 *req, size_t req_len,
+			 u8 *resp, size_t resp_len);
 
 int yoga_c630_ec_register_notify(struct yoga_c630_ec *ec, struct notifier_block *nb);
 void yoga_c630_ec_unregister_notify(struct yoga_c630_ec *ec, struct notifier_block *nb);
@@ -33,6 +37,10 @@ int yoga_c630_ec_ucsi_write(struct yoga_c630_ec *ec,
 			    const u8 req[YOGA_C630_UCSI_WRITE_SIZE]);
 int yoga_c630_ec_ucsi_read(struct yoga_c630_ec *ec,
 			   u8 resp[YOGA_C630_UCSI_READ_SIZE]);
+
+/* events only seen on the Lenovo Flex 5G */
+#define LENOVO_EC_EVENT_POSTURE		0x01
+#define LENOVO_EC_EVENT_FN_LOCK		0x0f
 
 #define LENOVO_EC_EVENT_USB		0x20
 #define LENOVO_EC_EVENT_UCSI		0x21

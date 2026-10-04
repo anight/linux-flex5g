@@ -15,6 +15,7 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/notifier.h>
+#include <linux/of.h>
 #include <linux/slab.h>
 #include <linux/platform_data/lenovo-yoga-c630.h>
 
@@ -25,6 +26,7 @@
 #define LENOVO_EC_UCSI_READ		0x21
 
 #define LENOVO_EC_READ_REG		0xb0
+#define LENOVO_EC_WRITE_REG		0xb1
 #define LENOVO_EC_REQUEST_NEXT_EVENT	0x84
 
 #define LENOVO_EC_UCSI_VERSION		0x20
@@ -94,6 +96,43 @@ int yoga_c630_ec_read16(struct yoga_c630_ec *ec, u8 addr)
 	return msb << 8 | lsb;
 }
 EXPORT_SYMBOL_GPL(yoga_c630_ec_read16);
+
+/**
+ * yoga_c630_ec_command - Send a raw request to the EC.
+ * @ec: Yoga C630 EC
+ * @req: request bytes (command followed by its arguments)
+ * @req_len: length of @req
+ * @resp: buffer for the response, or NULL
+ * @resp_len: number of response bytes to read, 0 for none
+ *
+ * Return: 0 on success or negative error code.
+ */
+int yoga_c630_ec_command(struct yoga_c630_ec *ec, const u8 *req, size_t req_len,
+			 u8 *resp, size_t resp_len)
+{
+	int ret;
+
+	guard(mutex)(&ec->lock);
+
+	ret = i2c_smbus_write_i2c_block_data(ec->client, LENOVO_EC_REQUEST_REG,
+					     req_len, req);
+	if (ret < 0 || !resp_len)
+		return ret;
+
+	ret = i2c_smbus_read_i2c_block_data(ec->client, LENOVO_EC_RESPONSE_REG,
+					    resp_len, resp);
+
+	return ret < 0 ? ret : 0;
+}
+EXPORT_SYMBOL_GPL(yoga_c630_ec_command);
+
+int yoga_c630_ec_write8(struct yoga_c630_ec *ec, u8 addr, u8 val)
+{
+	u8 req[3] = { LENOVO_EC_WRITE_REG, addr, val };
+
+	return yoga_c630_ec_command(ec, req, sizeof(req), NULL, 0);
+}
+EXPORT_SYMBOL_GPL(yoga_c630_ec_write8);
 
 u16 yoga_c630_ec_ucsi_get_version(struct yoga_c630_ec *ec)
 {
@@ -203,9 +242,25 @@ static int yoga_c630_aux_init(struct device *parent, const char *name,
 	return 0;
 }
 
+static const char * const yoga_c630_aux_devs[] = {
+	YOGA_C630_DEV_PSY,
+	YOGA_C630_DEV_UCSI,
+	NULL
+};
+
+/*
+ * The Flex 5G EC speaks the same protocol, but battery and UCSI are served by
+ * the ADSP (pmic-glink) there; the EC is used for the keyboard and posture.
+ */
+static const char * const flex_5g_aux_devs[] = {
+	YOGA_C630_DEV_FLEX5G,
+	NULL
+};
+
 static int yoga_c630_ec_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
+	const char * const *aux_devs;
 	struct yoga_c630_ec *ec;
 	int ret;
 
@@ -223,16 +278,23 @@ static int yoga_c630_ec_probe(struct i2c_client *client)
 	if (ret < 0)
 		return dev_err_probe(dev, ret, "unable to request irq\n");
 
-	ret = yoga_c630_aux_init(dev, YOGA_C630_DEV_PSY, ec);
-	if (ret)
-		return ret;
+	aux_devs = device_get_match_data(dev);
+	if (!aux_devs)
+		aux_devs = yoga_c630_aux_devs;
 
-	return yoga_c630_aux_init(dev, YOGA_C630_DEV_UCSI, ec);
+	for (; *aux_devs; aux_devs++) {
+		ret = yoga_c630_aux_init(dev, *aux_devs, ec);
+		if (ret)
+			return ret;
+	}
+
+	return 0;
 }
 
 
 static const struct of_device_id yoga_c630_ec_of_match[] = {
-	{ .compatible = "lenovo,yoga-c630-ec" },
+	{ .compatible = "lenovo,flex-5g-ec", .data = flex_5g_aux_devs },
+	{ .compatible = "lenovo,yoga-c630-ec", .data = yoga_c630_aux_devs },
 	{}
 };
 MODULE_DEVICE_TABLE(of, yoga_c630_ec_of_match);
