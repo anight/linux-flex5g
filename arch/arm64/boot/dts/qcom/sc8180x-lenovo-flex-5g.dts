@@ -500,7 +500,7 @@
 &i2c9 {
 	clock-frequency = <400000>;
 
-	pinctrl-0 = <&i2c9_active>;
+	pinctrl-0 = <&i2c9_active>, <&ec_int_default>;
 	pinctrl-names = "default";
 
 	status = "okay";
@@ -973,6 +973,14 @@
 
 		bias-pull-up;
 		drive-strength = <2>;
+	};
+
+	/* EC event line, active low (ACPI GIO0._L08) */
+	ec_int_default: ec-int-default-state {
+		pins = "gpio8";
+		function = "gpio";
+
+		bias-pull-up;
 	};
 
 	i2c9_active: i2c9-active-state {
