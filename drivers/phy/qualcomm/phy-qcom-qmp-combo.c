@@ -4258,15 +4258,8 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	status = pcs + cfg->regs[QPHY_PCS_STATUS];
 	ret = readl_poll_timeout(status, val, !(val & PHYSTATUS), 200,
 			PHY_INIT_COMPLETE_TIMEOUT);
-	if (ret) {
+	if (ret)
 		dev_err(qmp->dev, "phy initialization timed-out\n");
-		goto err_disable_pipe_clk;
-	}
-
-	return 0;
-
-err_disable_pipe_clk:
-	clk_disable_unprepare(qmp->pipe_clk);
 
 	return ret;
 }
@@ -4300,6 +4293,16 @@ static int qmp_combo_usb_init(struct phy *phy)
 	if (ret)
 		goto out_unlock;
 
+	/*
+	 * In DP-only mode all four lanes and the shared SerDes belong to
+	 * DisplayPort. Programming the USB3 tables now would break the running
+	 * DP link and time out (seen on system resume, when the USB core
+	 * re-initialises its PHY). The USB3 part is powered up by
+	 * qmp_combo_typec_mux_set() when the mux leaves DP-only mode.
+	 */
+	if (qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY)
+		goto out_unlock;
+
 	ret = qmp_combo_usb_power_on(phy);
 	if (ret) {
 		qmp_combo_com_exit(qmp, false);
@@ -4319,15 +4322,19 @@ static int qmp_combo_usb_exit(struct phy *phy)
 	int ret;
 
 	mutex_lock(&qmp->phy_mutex);
-	ret = qmp_combo_usb_power_off(phy);
-	if (ret)
-		goto out_unlock;
+	/* nothing to power off if the USB3 part was left alone in DP-only mode */
+	if (qmp->usb_init_count) {
+		ret = qmp_combo_usb_power_off(phy);
+		if (ret)
+			goto out_unlock;
+	}
 
 	ret = qmp_combo_com_exit(qmp, false);
 	if (ret)
 		goto out_unlock;
 
-	qmp->usb_init_count--;
+	if (qmp->usb_init_count)
+		qmp->usb_init_count--;
 
 out_unlock:
 	mutex_unlock(&qmp->phy_mutex);
