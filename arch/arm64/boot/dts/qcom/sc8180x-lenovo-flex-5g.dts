@@ -901,9 +901,9 @@
 	// qcom,hphl-jack-type-normally-open;
 	// qcom,ground-jack-type-normally-open;
 
-	// qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
-	// qcom,mbhc-headset-vthreshold-microvolt = <2600000>;
-	// qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
+	qcom,mbhc-buttons-vthreshold-microvolt = <75000 150000 237000 500000 500000 500000 500000 500000>;
+	qcom,mbhc-headset-vthreshold-microvolt = <2600000>;
+	qcom,mbhc-headphone-vthreshold-microvolt = <50000>;
 };
 
 &wifi {
