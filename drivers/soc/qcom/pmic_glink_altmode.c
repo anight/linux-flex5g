@@ -141,7 +141,8 @@ struct pmic_glink_altmode {
 	struct delayed_work enable_work;
 	unsigned int enable_tries;
 	bool notified;
-	bool replayed;
+	struct delayed_work replay_work;
+	unsigned int replays_left;
 
 	struct pmic_glink_altmode_port ports[PMIC_GLINK_MAX_PORTS];
 };
@@ -450,6 +451,7 @@ static void pmic_glink_altmode_sc8180xp_notify(struct pmic_glink_altmode *altmod
 	}
 
 	altmode->notified = true;
+	dev_dbg(altmode->dev, "sc8180x notification %#010x\n", notification);
 
 	alt_port = &altmode->ports[port];
 	/*
@@ -582,17 +584,29 @@ static void pmic_glink_altmode_enable_worker(struct work_struct *work)
 	if (altmode->owner_id != PMIC_GLINK_OWNER_USBC)
 		return;
 
-	if (!altmode->notified && altmode->enable_tries++ < ALTMODE_PAN_EN_RETRIES) {
+	if (!altmode->notified && altmode->enable_tries++ < ALTMODE_PAN_EN_RETRIES)
 		schedule_delayed_work(&altmode->enable_work, 2 * HZ);
-	} else if (altmode->notified && !altmode->replayed) {
-		/*
-		 * HACK: a display that is already connected is reported before
-		 * the DisplayPort controller has attached to the HPD bridge and
-		 * that event is lost. Ask for the port state once more later.
-		 */
-		altmode->replayed = true;
-		schedule_delayed_work(&altmode->enable_work, 20 * HZ);
+}
+
+/*
+ * Deliver the last known state of every port again. Used where an HPD event
+ * may have been lost: a display that was connected before the DisplayPort
+ * controller attached to the HPD bridge (boot).
+ */
+static void pmic_glink_altmode_replay_worker(struct work_struct *work)
+{
+	struct pmic_glink_altmode *altmode = container_of(to_delayed_work(work),
+							   struct pmic_glink_altmode,
+							   replay_work);
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(altmode->ports); i++) {
+		if (altmode->ports[i].altmode && altmode->ports[i].bridge)
+			schedule_work(&altmode->ports[i].work);
 	}
+
+	if (altmode->replays_left && --altmode->replays_left)
+		schedule_delayed_work(&altmode->replay_work, 15 * HZ);
 }
 
 static void pmic_glink_altmode_pdr_notify(void *priv, int state)
@@ -601,9 +615,13 @@ static void pmic_glink_altmode_pdr_notify(void *priv, int state)
 
 	if (state == SERVREG_SERVICE_STATE_UP) {
 		altmode->notified = false;
-		altmode->replayed = false;
 		altmode->enable_tries = 0;
 		mod_delayed_work(system_dfl_wq, &altmode->enable_work, 0);
+		/* HACK: there is no way to know when the HPD bridge is attached */
+		if (altmode->owner_id == PMIC_GLINK_OWNER_USBC) {
+			altmode->replays_left = 3;
+			mod_delayed_work(system_dfl_wq, &altmode->replay_work, 15 * HZ);
+		}
 	}
 }
 
@@ -628,6 +646,7 @@ static int pmic_glink_altmode_probe(struct auxiliary_device *adev,
 		return -ENOMEM;
 
 	altmode->dev = dev;
+	dev_set_drvdata(dev, altmode);
 
 	match = of_match_device(pmic_glink_altmode_of_quirks, dev->parent);
 	if (match)
@@ -637,6 +656,10 @@ static int pmic_glink_altmode_probe(struct auxiliary_device *adev,
 
 	ret = devm_delayed_work_autocancel(dev, &altmode->enable_work,
 					   pmic_glink_altmode_enable_worker);
+	if (ret)
+		return ret;
+	ret = devm_delayed_work_autocancel(dev, &altmode->replay_work,
+					   pmic_glink_altmode_replay_worker);
 	if (ret)
 		return ret;
 	init_completion(&altmode->pan_ack);
