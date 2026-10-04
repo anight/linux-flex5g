@@ -496,6 +496,16 @@
 	};
 };
 
+/* ENE embedded controller at 0x70 (Fn lock, battery SMBus, UCSI); no driver yet */
+&i2c9 {
+	clock-frequency = <400000>;
+
+	pinctrl-0 = <&i2c9_active>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
 &mdss {
 	status = "okay";
 };
@@ -960,6 +970,14 @@
 	i2c7_active: i2c7-active-state {
 		pins = "gpio98", "gpio99";
 		function = "qup7";
+
+		bias-pull-up;
+		drive-strength = <2>;
+	};
+
+	i2c9_active: i2c9-active-state {
+		pins = "gpio39", "gpio40";
+		function = "qup9";
 
 		bias-pull-up;
 		drive-strength = <2>;
