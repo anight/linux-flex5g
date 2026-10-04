@@ -564,6 +564,11 @@
 	status = "okay";
 };
 
+&pmc8180_rtc {
+	/* The PMIC RTC is read-only; the firmware keeps the offset in "RTCInfo" */
+	qcom,uefi-rtc-info;
+};
+
 &pmc8180c_lpg {
 	status = "okay";
 };
