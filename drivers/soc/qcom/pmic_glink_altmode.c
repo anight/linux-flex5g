@@ -6,6 +6,7 @@
 #include <linux/auxiliary_bus.h>
 #include <linux/bitfield.h>
 #include <linux/cleanup.h>
+#include <linux/devm-helpers.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
@@ -30,6 +31,7 @@
 #define USBC_NOTIFY_IND		0x16
 
 #define ALTMODE_PAN_EN		0x10
+#define ALTMODE_PAN_EN_RETRIES	30
 #define ALTMODE_PAN_ACK		0x11
 
 struct usbc_write_req {
@@ -123,7 +125,7 @@ struct pmic_glink_altmode_port {
 	u8 mux_ctrl;
 };
 
-#define work_to_altmode(w) container_of((w), struct pmic_glink_altmode, enable_work)
+#define work_to_altmode(w) container_of(to_delayed_work(w), struct pmic_glink_altmode, enable_work)
 
 struct pmic_glink_altmode {
 	struct device *dev;
@@ -136,7 +138,10 @@ struct pmic_glink_altmode {
 	struct completion pan_ack;
 	struct pmic_glink_client *client;
 
-	struct work_struct enable_work;
+	struct delayed_work enable_work;
+	unsigned int enable_tries;
+	bool notified;
+	bool replayed;
 
 	struct pmic_glink_altmode_port ports[PMIC_GLINK_MAX_PORTS];
 };
@@ -445,10 +450,15 @@ static void pmic_glink_altmode_sc8180xp_notify(struct pmic_glink_altmode *altmod
 		return;
 	}
 
+	altmode->notified = true;
+
 	alt_port = &altmode->ports[port];
 	alt_port->orientation = pmic_glink_altmode_orientation(orientation);
 	alt_port->svid = svid;
-	alt_port->mode = mode;
+	/* same encoding as the MUX_CTRL_STATE_* values of newer firmware */
+	alt_port->mux_ctrl = mux;
+	/* pin assignment is reported as DPAM_HPD_A.. like on newer firmware */
+	alt_port->mode = mode >= DPAM_HPD_A ? mode - DPAM_HPD_A : 0;
 	alt_port->hpd_state = hpd_state;
 	alt_port->hpd_irq = hpd_irq;
 	schedule_work(&alt_port->work);
@@ -551,14 +561,39 @@ static void pmic_glink_altmode_enable_worker(struct work_struct *work)
 	ret = pmic_glink_altmode_request(altmode, ALTMODE_PAN_EN, 0);
 	if (ret)
 		dev_err(altmode->dev, "failed to request altmode notifications: %d\n", ret);
+
+	/*
+	 * SC8180X firmware (seen on the Lenovo Flex 5G) acknowledges the
+	 * request right after the remote processor comes up but does not act
+	 * on it. A request that takes effect is answered with the current
+	 * state of the ports, so repeat it until a notification arrives.
+	 */
+	if (altmode->owner_id != PMIC_GLINK_OWNER_USBC)
+		return;
+
+	if (!altmode->notified && altmode->enable_tries++ < ALTMODE_PAN_EN_RETRIES) {
+		schedule_delayed_work(&altmode->enable_work, 2 * HZ);
+	} else if (altmode->notified && !altmode->replayed) {
+		/*
+		 * HACK: a display that is already connected is reported before
+		 * the DisplayPort controller has attached to the HPD bridge and
+		 * that event is lost. Ask for the port state once more later.
+		 */
+		altmode->replayed = true;
+		schedule_delayed_work(&altmode->enable_work, 20 * HZ);
+	}
 }
 
 static void pmic_glink_altmode_pdr_notify(void *priv, int state)
 {
 	struct pmic_glink_altmode *altmode = priv;
 
-	if (state == SERVREG_SERVICE_STATE_UP)
-		schedule_work(&altmode->enable_work);
+	if (state == SERVREG_SERVICE_STATE_UP) {
+		altmode->notified = false;
+		altmode->replayed = false;
+		altmode->enable_tries = 0;
+		mod_delayed_work(system_dfl_wq, &altmode->enable_work, 0);
+	}
 }
 
 static const struct of_device_id pmic_glink_altmode_of_quirks[] = {
@@ -589,7 +624,10 @@ static int pmic_glink_altmode_probe(struct auxiliary_device *adev,
 	else
 		altmode->owner_id = PMIC_GLINK_OWNER_USBC_PAN;
 
-	INIT_WORK(&altmode->enable_work, pmic_glink_altmode_enable_worker);
+	ret = devm_delayed_work_autocancel(dev, &altmode->enable_work,
+					   pmic_glink_altmode_enable_worker);
+	if (ret)
+		return ret;
 	init_completion(&altmode->pan_ack);
 	mutex_init(&altmode->lock);
 
