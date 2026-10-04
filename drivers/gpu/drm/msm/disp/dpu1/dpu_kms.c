@@ -877,6 +877,18 @@ static int _dpu_kms_drm_obj_init(struct dpu_kms *dpu_kms)
 			ret = PTR_ERR(crtc);
 			return ret;
 		}
+
+		/*
+		 * Tie each CRTC's primary and cursor plane to that CRTC. With
+		 * them usable on any CRTC, a compositor may pair them up
+		 * differently from the fbdev emulation (seen with mutter when
+		 * two displays are already lit at start-up: eDP on crtc-0 gets
+		 * plane-1) and every commit then fails with "switching CRTC
+		 * directly".
+		 */
+		primary_planes[i]->possible_crtcs = drm_crtc_mask(crtc);
+		if (cursor_planes[i])
+			cursor_planes[i]->possible_crtcs = drm_crtc_mask(crtc);
 	}
 
 	/* All CRTCs are compatible with all encoders */
