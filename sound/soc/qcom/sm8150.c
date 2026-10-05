@@ -26,6 +26,7 @@
 
 struct sm8150_snd_data {
 	struct snd_soc_jack jack;
+	struct snd_soc_jack dp_jack;
 	bool jack_setup;
 	bool slim_port_setup;
 	bool stream_prepared[AFE_PORT_MAX];
@@ -211,6 +212,8 @@ static int sm8150_snd_hw_params(struct snd_pcm_substream *substream,
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
 		ret = sm8150_slim_snd_hw_params(substream, params);
 		break;
+	case DISPLAY_PORT_RX:
+		break;
 	default:
 		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
 		break;
@@ -295,6 +298,8 @@ static int sm8150_dai_init(struct snd_soc_pcm_runtime *rtd)
 		pdata->slim_port_setup = true;
 
 		break;
+	case DISPLAY_PORT_RX:
+		return qcom_snd_dp_jack_setup(rtd, &pdata->dp_jack, 0);
 	default:
 		break;
 	}
@@ -324,6 +329,7 @@ static int sm8150_snd_startup(struct snd_pcm_substream *substream)
 		snd_soc_dai_set_fmt(codec_dai, codec_dai_fmt);
 		break;
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
+	case DISPLAY_PORT_RX:
 		break;
 	default:
 		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
@@ -350,6 +356,7 @@ static void sm8150_snd_shutdown(struct snd_pcm_substream *substream)
 		break;
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
 	case QUATERNARY_MI2S_RX:
+	case DISPLAY_PORT_RX:
 		break;
 	default:
 		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
@@ -364,6 +371,16 @@ static int sm8150_snd_prepare(struct snd_pcm_substream *substream)
 	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 	struct sm8150_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
 	struct snd_soc_dai *cpu_dai = snd_soc_rtd_to_cpu(rtd, 0);
+
+	/*
+	 * The DSP only acknowledges the start of its DisplayPort port once the
+	 * DP controller's audio engine runs, and the DP codec enables that in
+	 * its prepare, which ASoC calls after the CPU DAI's (the one that
+	 * starts the port). Prepare the codec first; the core's second call
+	 * finds it already set up.
+	 */
+	if (cpu_dai->id == DISPLAY_PORT_RX)
+		return snd_soc_dai_prepare(snd_soc_rtd_to_codec(rtd, 0), substream);
 
 	return qcom_snd_sdw_prepare(substream, &data->stream_prepared[cpu_dai->id]);
 }
