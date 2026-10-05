@@ -14,6 +14,7 @@
 #include <linux/bitops.h>
 #include <linux/bug.h>
 #include <linux/compat.h>
+#include <linux/dmi.h>
 #include <linux/elf.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
@@ -219,6 +220,41 @@ static const char *const compat_hwcap2_str[] = {
 };
 #endif /* CONFIG_COMPAT */
 
+/*
+ * The name the firmware gives the processor in its SMBIOS "Processor
+ * Information" structure (type 4, "Processor Version"), if there is one.
+ */
+static char smbios_cpu_model[64] __ro_after_init;
+
+static void __init smbios_find_cpu_model(const struct dmi_header *dm, void *unused)
+{
+	const u8 *data = (const u8 *)dm;
+	const char *s = (const char *)data + dm->length;
+	size_t len;
+	u8 n;
+
+	/* the string number of "Processor Version" is at offset 0x10 */
+	if (dm->type != 4 || dm->length <= 0x10 || smbios_cpu_model[0])
+		return;
+
+	for (n = data[0x10]; n > 1 && *s; n--)
+		s += strlen(s) + 1;
+	if (n != 1)
+		return;
+
+	strscpy(smbios_cpu_model, s, sizeof(smbios_cpu_model));
+	len = strlen(smbios_cpu_model);
+	while (len && smbios_cpu_model[len - 1] == ' ')
+		smbios_cpu_model[--len] = 0;
+}
+
+static int __init cpuinfo_smbios_init(void)
+{
+	dmi_walk(smbios_find_cpu_model, NULL);
+	return 0;
+}
+device_initcall(cpuinfo_smbios_init);
+
 static int c_show(struct seq_file *m, void *v)
 {
 	int j;
@@ -236,6 +272,8 @@ static int c_show(struct seq_file *m, void *v)
 	if (compat)
 		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
 			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
+	else if (smbios_cpu_model[0])
+		seq_printf(m, "model name\t: %s\n", smbios_cpu_model);
 
 	seq_printf(m, "BogoMIPS\t: %lu.%02lu\n",
 		   loops_per_jiffy / (500000UL/HZ),
