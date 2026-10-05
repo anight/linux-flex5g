@@ -27,6 +27,7 @@
 struct sm8150_snd_data {
 	struct snd_soc_jack jack;
 	struct snd_soc_jack dp_jack;
+	struct snd_soc_jack dp1_jack;
 	bool jack_setup;
 	bool slim_port_setup;
 	bool stream_prepared[AFE_PORT_MAX];
@@ -213,6 +214,7 @@ static int sm8150_snd_hw_params(struct snd_pcm_substream *substream,
 		ret = sm8150_slim_snd_hw_params(substream, params);
 		break;
 	case DISPLAY_PORT_RX:
+	case DISPLAY_PORT_RX_1:
 		break;
 	default:
 		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
@@ -300,6 +302,8 @@ static int sm8150_dai_init(struct snd_soc_pcm_runtime *rtd)
 		break;
 	case DISPLAY_PORT_RX:
 		return qcom_snd_dp_jack_setup(rtd, &pdata->dp_jack, 0);
+	case DISPLAY_PORT_RX_1:
+		return qcom_snd_dp_jack_setup(rtd, &pdata->dp1_jack, 1);
 	default:
 		break;
 	}
@@ -330,6 +334,7 @@ static int sm8150_snd_startup(struct snd_pcm_substream *substream)
 		break;
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
 	case DISPLAY_PORT_RX:
+	case DISPLAY_PORT_RX_1:
 		break;
 	default:
 		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
@@ -357,6 +362,7 @@ static void sm8150_snd_shutdown(struct snd_pcm_substream *substream)
 	case SLIMBUS_0_RX...SLIMBUS_6_TX:
 	case QUATERNARY_MI2S_RX:
 	case DISPLAY_PORT_RX:
+	case DISPLAY_PORT_RX_1:
 		break;
 	default:
 		pr_err("%s: invalid dai id 0x%x\n", __func__, cpu_dai->id);
@@ -379,7 +385,7 @@ static int sm8150_snd_prepare(struct snd_pcm_substream *substream)
 	 * starts the port). Prepare the codec first; the core's second call
 	 * finds it already set up.
 	 */
-	if (cpu_dai->id == DISPLAY_PORT_RX)
+	if (cpu_dai->id == DISPLAY_PORT_RX || cpu_dai->id == DISPLAY_PORT_RX_1)
 		return snd_soc_dai_prepare(snd_soc_rtd_to_codec(rtd, 0), substream);
 
 	return qcom_snd_sdw_prepare(substream, &data->stream_prepared[cpu_dai->id]);
