@@ -25,6 +25,11 @@
 
 #define CPU_CS_A2HSOFTINTCLR			0x1c
 
+/* queues of the DSP (CVP) link, Iris1 */
+#define CPU_CS_VMIMSG				0x34
+#define CPU_CS_VMIMSGAG0			0x38
+#define CPU_CS_VMIMSGAG1			0x3c
+
 #define VIDC_CTRL_INIT				0x48
 #define VIDC_CTRL_INIT_RESERVED_BITS31_1_MASK	0xfffffffe
 #define VIDC_CTRL_INIT_RESERVED_BITS31_1_SHIFT	1

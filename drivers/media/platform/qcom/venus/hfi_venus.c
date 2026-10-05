@@ -477,6 +477,11 @@ static int venus_boot_core(struct venus_hfi_device *hdev)
 		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
 		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK_V6 |
 			      WRAPPER_INTR_MASK_A2HCPU_MASK);
+	} else if (IS_IRIS1(hdev->core)) {
+		/* old register layout, but CPU and watchdog are unmasked */
+		mask_val = readl(wrapper_base + WRAPPER_INTR_MASK);
+		mask_val &= ~(WRAPPER_INTR_MASK_A2HWD_BASK |
+			      WRAPPER_INTR_MASK_A2HCPU_MASK);
 	} else {
 		mask_val = WRAPPER_INTR_MASK_A2HVCODEC_MASK;
 	}
@@ -534,7 +539,13 @@ static int venus_run(struct venus_hfi_device *hdev)
 {
 	struct device *dev = hdev->core->dev;
 	void __iomem *cpu_cs_base = hdev->core->cpu_cs_base;
+	void __iomem *wrapper_base = hdev->core->wrapper_base;
 	int ret;
+
+	if (IS_IRIS1(hdev->core)) {
+		writel(0, wrapper_base + WRAPPER_CPU_CGC_DIS);
+		writel(0, wrapper_base + WRAPPER_CPU_CLOCK_CONFIG);
+	}
 
 	/*
 	 * Re-program all of the registers that get reset as a result of
@@ -548,6 +559,13 @@ static int venus_run(struct venus_hfi_device *hdev)
 	writel(0x01, cpu_cs_base + CPU_CS_SCIACMDARG1);
 	if (hdev->sfr.da)
 		writel(hdev->sfr.da, cpu_cs_base + SFR_ADDR);
+
+	if (IS_IRIS1(hdev->core)) {
+		/* no DSP link here: point its queues at the CPU ones */
+		writel(hdev->ifaceq_table.da, cpu_cs_base + CPU_CS_VMIMSG);
+		writel(hdev->ifaceq_table.da, cpu_cs_base + CPU_CS_VMIMSGAG0);
+		writel(SHARED_QSIZE, cpu_cs_base + CPU_CS_VMIMSGAG1);
+	}
 
 	ret = venus_boot_core(hdev);
 	if (ret) {

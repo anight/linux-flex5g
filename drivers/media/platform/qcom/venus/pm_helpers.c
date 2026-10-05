@@ -831,6 +831,20 @@ done:
 	return hfi_session_set_property(inst, ptype, &cu);
 }
 
+/*
+ * The Iris1 firmware sets the video cores up as soon as it starts. They are
+ * therefore powered and handed to hardware control together with the
+ * controller, before the firmware is booted, and stay that way until the
+ * controller is powered down; sessions do not switch them.
+ */
+static unsigned int iris1_coreid_mask(struct venus_core *core)
+{
+	if (core->res->vcodec_pmdomains_num > 2)
+		return VIDC_CORE_ID_1 | VIDC_CORE_ID_2;
+
+	return VIDC_CORE_ID_1;
+}
+
 static int acquire_core(struct venus_inst *inst)
 {
 	struct venus_core *core = inst->core;
@@ -854,6 +868,9 @@ static int acquire_core(struct venus_inst *inst)
 
 		coreid_mask |= VIDC_CORE_ID_2;
 	}
+
+	if (IS_IRIS1(core))
+		return 0;
 
 	return poweron_coreid(core, coreid_mask);
 }
@@ -881,9 +898,11 @@ static int release_core(struct venus_inst *inst)
 		coreid_mask |= VIDC_CORE_ID_2;
 	}
 
-	ret = poweroff_coreid(core, coreid_mask);
-	if (ret)
-		return ret;
+	if (!IS_IRIS1(core)) {
+		ret = poweroff_coreid(core, coreid_mask);
+		if (ret)
+			return ret;
+	}
 
 done:
 	inst->clk_data.core_id = VIDC_CORE_ID_DEFAULT;
@@ -1182,7 +1201,24 @@ static int core_power_v4(struct venus_core *core, int on)
 		ret = core_clks_enable(core);
 		if (ret < 0 && pmctrl)
 			pm_runtime_put_sync(pmctrl);
+
+		if (!ret && IS_IRIS1(core)) {
+			const struct venus_resources *res = core->res;
+
+			core_clks_set_rate(core,
+					   res->freq_tbl[res->freq_tbl_size - 1].freq);
+
+			ret = poweron_coreid(core, iris1_coreid_mask(core));
+			if (ret < 0) {
+				core_clks_disable(core);
+				if (pmctrl)
+					pm_runtime_put_sync(pmctrl);
+			}
+		}
 	} else {
+		if (IS_IRIS1(core))
+			poweroff_coreid(core, iris1_coreid_mask(core));
+
 		/* Drop the performance state vote */
 		if (core->opp_pmdomain)
 			dev_pm_opp_set_rate(dev, 0);
