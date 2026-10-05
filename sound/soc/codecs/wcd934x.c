@@ -4236,7 +4236,7 @@ static int wcd934x_config_compander(struct snd_soc_component *comp,
 		snd_soc_component_update_bits(comp, comp_ctl0_reg,
 					      WCD934X_COMP_CLK_EN_MASK, 0x0);
 		snd_soc_component_update_bits(comp, comp_ctl0_reg,
-					      WCD934X_COMP_SOFT_RST_MASK, 0x0);
+					      WCD934X_COMP_HALT_MASK, 0x0);
 		break;
 	}
 
