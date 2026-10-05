@@ -32,6 +32,8 @@
 #define AFE_PORT_CMDRSP_GET_PARAM_V2	0x00010106
 #define AFE_PARAM_ID_HDMI_CONFIG	0x00010210
 #define AFE_MODULE_AUDIO_DEV_INTERFACE	0x0001020C
+#define AFE_PARAM_ID_HDMI_DP_MST_VID_IDX_CFG	0x000102b5
+#define AFE_PARAM_ID_HDMI_DPTX_IDX_CFG		0x000102b6
 #define AFE_MODULE_TDM			0x0001028A
 
 #define AFE_PARAM_ID_CDC_SLIMBUS_SLAVE_CFG 0x00010235
@@ -900,6 +902,9 @@ static struct afe_port_map port_maps[AFE_PORT_MAX] = {
 				QUINARY_TDM_TX_7, 0, 1},
 	[DISPLAY_PORT_RX] = { AFE_PORT_ID_HDMI_OVER_DP_RX,
 				DISPLAY_PORT_RX, 1, 1},
+	/* the same DSP port, fed to DP controller 1 (see q6afe_dp_select) */
+	[DISPLAY_PORT_RX_1] = { AFE_PORT_ID_HDMI_OVER_DP_RX,
+				DISPLAY_PORT_RX_1, 1, 1},
 	[WSA_CODEC_DMA_RX_0] = { AFE_PORT_ID_WSA_CODEC_DMA_RX_0,
 				WSA_CODEC_DMA_RX_0, 1, 1},
 	[WSA_CODEC_DMA_TX_0] = { AFE_PORT_ID_WSA_CODEC_DMA_TX_0,
@@ -1699,6 +1704,44 @@ void q6afe_cdc_dma_port_prepare(struct q6afe_port *port,
 		dma_cfg->active_channels_mask = (1 << cfg->num_channels) - 1;
 }
 EXPORT_SYMBOL_GPL(q6afe_cdc_dma_port_prepare);
+struct afe_display_idx {
+	u32 minor_version;
+	u32 idx;
+} __packed;
+
+/*
+ * The DSP has one DisplayPort port; on SoCs with more than one DP controller
+ * it has to be told which controller (and which MST stream) to feed before
+ * the port starts. DISPLAY_PORT_RX feeds controller 0, DISPLAY_PORT_RX_1
+ * controller 1. Firmware without the parameters refuses them; that is not
+ * fatal for controller 0, the default.
+ */
+static int q6afe_dp_select(struct q6afe_port *port)
+{
+	struct afe_display_idx cfg = { .minor_version = 1 };
+	int ctl = port->token == DISPLAY_PORT_RX_1 ? 1 : 0;
+	int ret;
+
+	cfg.idx = 0;
+	ret = q6afe_port_set_param_v2(port, &cfg,
+				      AFE_PARAM_ID_HDMI_DP_MST_VID_IDX_CFG,
+				      AFE_MODULE_AUDIO_DEV_INTERFACE, sizeof(cfg));
+	if (!ret) {
+		cfg.idx = ctl;
+		ret = q6afe_port_set_param_v2(port, &cfg,
+					      AFE_PARAM_ID_HDMI_DPTX_IDX_CFG,
+					      AFE_MODULE_AUDIO_DEV_INTERFACE,
+					      sizeof(cfg));
+	}
+	if (ret) {
+		dev_warn(port->afe->dev, "DP controller %d not selected: %d\n",
+			 ctl, ret);
+		return ctl ? ret : 0;
+	}
+
+	return 0;
+}
+
 /**
  * q6afe_port_start() - Start a afe port
  *
@@ -1714,6 +1757,12 @@ int q6afe_port_start(struct q6afe_port *port)
 	int ret, param_id = port->cfg_type;
 	struct apr_pkt *pkt;
 	int pkt_size;
+
+	if (port_id == AFE_PORT_ID_HDMI_OVER_DP_RX) {
+		ret = q6afe_dp_select(port);
+		if (ret)
+			return ret;
+	}
 
 	ret  = q6afe_port_set_param_v2(port, &port->port_cfg, param_id,
 				       AFE_MODULE_AUDIO_DEV_INTERFACE,
