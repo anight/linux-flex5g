@@ -107,6 +107,12 @@ struct msm_gem_vm {
 	 */
 	struct drm_mm mm;
 
+	/**
+	 * @bo_align: Alignment of the addresses a kernel managed VM hands
+	 * out, PAGE_SIZE if zero.
+	 */
+	u64 bo_align;
+
 	/** @mmu: The mmu object which manages the pgtables */
 	struct msm_mmu *mmu;
 

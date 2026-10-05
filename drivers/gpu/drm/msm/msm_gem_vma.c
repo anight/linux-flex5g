@@ -388,8 +388,17 @@ msm_gem_vma_new(struct drm_gpuvm *gpuvm, struct drm_gem_object *obj,
 	if (vm->managed) {
 		BUG_ON(offset != 0);
 		BUG_ON(!obj);  /* NULL mappings not valid for kernel managed VM */
+		u64 align = PAGE_SIZE;
+
+		/*
+		 * Callers that ask for one particular address (GMU caches,
+		 * MSM_INFO_SET_IOVA) get exactly that.
+		 */
+		if (vm->bo_align && range_end - range_start > obj->size)
+			align = vm->bo_align;
+
 		ret = drm_mm_insert_node_in_range(&vm->mm, &vma->node,
-						obj->size, PAGE_SIZE, 0,
+						obj->size, align, 0,
 						range_start, range_end, 0);
 
 		if (ret)

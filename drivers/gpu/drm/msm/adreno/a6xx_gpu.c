@@ -2378,6 +2378,7 @@ a6xx_create_vm(struct msm_gpu *gpu, struct platform_device *pdev)
 static struct drm_gpuvm *
 a6xx_create_private_vm(struct msm_gpu *gpu, bool kernel_managed)
 {
+	struct drm_gpuvm *vm;
 	struct msm_mmu *mmu;
 
 	mmu = msm_iommu_pagetable_create(to_msm_vm(gpu->vm)->mmu, kernel_managed);
@@ -2385,8 +2386,19 @@ a6xx_create_private_vm(struct msm_gpu *gpu, bool kernel_managed)
 	if (IS_ERR(mmu))
 		return ERR_CAST(mmu);
 
-	return msm_gem_vm_create(gpu->dev, mmu, "gpu", ADRENO_VM_START,
-				 adreno_private_vm_size(gpu), kernel_managed);
+	vm = msm_gem_vm_create(gpu->dev, mmu, "gpu", ADRENO_VM_START,
+			       adreno_private_vm_size(gpu), kernel_managed);
+
+	/*
+	 * The A680 CCU starts on the 64K block that holds the first byte of
+	 * a render target and reads from there before it writes, whatever
+	 * the size of the buffer. Keep every buffer at the start of a block
+	 * so that this never reaches below the mapping.
+	 */
+	if (!IS_ERR(vm) && adreno_is_a680(to_adreno_gpu(gpu)))
+		to_msm_vm(vm)->bo_align = SZ_64K;
+
+	return vm;
 }
 
 static uint32_t a6xx_get_rptr(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
