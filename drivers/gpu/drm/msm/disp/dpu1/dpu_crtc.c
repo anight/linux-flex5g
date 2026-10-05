@@ -1534,9 +1534,16 @@ static int dpu_crtc_atomic_check(struct drm_crtc *crtc,
 
 	bool needs_dirtyfb = dpu_crtc_needs_dirtyfb(crtc_state);
 
-	/* don't reallocate resources if only ACTIVE has beeen changed */
-	if (crtc_state->mode_changed || crtc_state->connectors_changed ||
-	    crtc_state->color_mgmt_changed) {
+	/*
+	 * Reallocate resources on a modeset only, not when only ACTIVE or the
+	 * colour properties changed. A new allocation for a CRTC that is not
+	 * being disabled and enabled can hand it other mixers, CTL and DSPPs
+	 * while its encoder keeps its interface bound to the old CTL, which may
+	 * now belong to another CRTC (two interfaces on one CTL, underruns,
+	 * stale pipes). Adding or removing a gamma LUT or CTM, which changes
+	 * whether DSPPs are needed, forces a modeset in msm_atomic_check().
+	 */
+	if (crtc_state->mode_changed || crtc_state->connectors_changed) {
 		rc = dpu_crtc_assign_resources(crtc, crtc_state);
 		if (rc < 0)
 			return rc;
