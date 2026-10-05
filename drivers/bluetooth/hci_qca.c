@@ -2572,6 +2572,15 @@ static int qca_serdev_probe(struct serdev_device *serdev)
 
 		if (data->capabilities & QCA_CAP_HFP_HW_OFFLOAD)
 			qcadev->support_hfp_hw_offload = true;
+
+		/* WCN3998 has no transparent SCO: asked for it with
+		 * HCI_Enhanced_Setup_Synchronous_Connection, the controller
+		 * runs the mSBC codec itself and exchanges PCM with the host.
+		 * CVSD is known to work with the plain command.
+		 */
+		if (data->soc_type == QCA_WCN3998)
+			hci_set_quirk(hdev,
+				      HCI_QUIRK_BROKEN_ENHANCED_SETUP_SYNC_CONN);
 	}
 
 	return 0;
