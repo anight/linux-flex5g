@@ -694,6 +694,26 @@
 		};
 	};
 
+	/*
+	 * DisplayPort audio on the primary USB-C port (DP controller 0). Fed
+	 * from the headphone front-end (MultiMedia3); the sound profile moves
+	 * that stream between the headphones and DP.
+	 */
+	dp0-dai-link {
+		link-name = "DP0 Playback";
+		cpu {
+			sound-dai = <&q6afedai DISPLAY_PORT_RX>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&mdss_dp0>;
+		};
+	};
+
 	slim-dai-link {
 		link-name = "SLIM Playback";
 		cpu {
