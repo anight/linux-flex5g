@@ -142,6 +142,9 @@ struct qca_data {
 	struct sk_buff *rx_skb;
 	struct sk_buff_head txq;
 	struct sk_buff_head tx_wait_q;	/* HCI_IBS wait queue	*/
+	struct sk_buff_head sco_txq;	/* SCO packets held for pacing */
+	struct hrtimer sco_timer;	/* releases one of them */
+	ktime_t sco_last_tx;
 	struct sk_buff_head rx_memdump_q;	/* Memdump wait queue	*/
 	spinlock_t hci_ibs_lock;	/* HCI_IBS state lock	*/
 	u8 tx_ibs_state;	/* HCI_IBS transmit side power state*/
@@ -237,6 +240,8 @@ static void qca_regulator_disable(struct qca_serdev *qcadev);
 static void qca_power_off(struct hci_uart *hu);
 static void qca_controller_memdump(struct work_struct *work);
 static void qca_dmp_hdr(struct hci_dev *hdev, struct sk_buff *skb);
+
+static enum hrtimer_restart qca_sco_timer(struct hrtimer *t);
 
 static enum qca_btsoc_type qca_soc_type(struct hci_uart *hu)
 {
@@ -588,6 +593,9 @@ static int qca_open(struct hci_uart *hu)
 
 	skb_queue_head_init(&qca->txq);
 	skb_queue_head_init(&qca->tx_wait_q);
+	skb_queue_head_init(&qca->sco_txq);
+	hrtimer_setup(&qca->sco_timer, qca_sco_timer, CLOCK_MONOTONIC,
+		      HRTIMER_MODE_REL_SOFT);
 	skb_queue_head_init(&qca->rx_memdump_q);
 	spin_lock_init(&qca->hci_ibs_lock);
 	mutex_init(&qca->hci_memdump_lock);
@@ -707,6 +715,7 @@ static int qca_flush(struct hci_uart *hu)
 
 	BT_DBG("hu %p qca flush", hu);
 
+	skb_queue_purge(&qca->sco_txq);
 	skb_queue_purge(&qca->tx_wait_q);
 	skb_queue_purge(&qca->txq);
 
@@ -726,6 +735,8 @@ static int qca_close(struct hci_uart *hu)
 
 	serial_clock_vote(HCI_IBS_VOTE_STATS_UPDATE, hu);
 
+	hrtimer_cancel(&qca->sco_timer);
+	skb_queue_purge(&qca->sco_txq);
 	skb_queue_purge(&qca->tx_wait_q);
 	skb_queue_purge(&qca->txq);
 	skb_queue_purge(&qca->rx_memdump_q);
@@ -892,23 +903,34 @@ static void device_woke_up(struct hci_uart *hu)
 /* Enqueue frame for transmission (padding, crc, etc) may be called from
  * two simultaneous tasklets.
  */
-static int qca_enqueue(struct hci_uart *hu, struct sk_buff *skb)
+/* WCN3998 and SCO over HCI, as found on the Lenovo Flex 5G:
+ *
+ * The controller sends a SCO packet to the air only when the host's packet
+ * arrives in the first few milliseconds after it delivered the packet of the
+ * other direction; packets that arrive later in the 7.5 ms interval, or two
+ * at once, garble the audio. Hold outgoing SCO packets back and release one
+ * per received SCO packet, sco_pace_us after it.
+ *
+ * Asked for a transparent link (host-encoded mSBC, voice setting 0x0003) the
+ * controller passes received frames through but corrupts sent ones. With
+ * voice setting 0x0063 it runs the mSBC codec itself and exchanges 16 kHz
+ * PCM with the host over HCI, which works in both directions; the host then
+ * has to treat the stream as PCM.
+ */
+static unsigned int sco_pace_us = 2000;
+module_param(sco_pace_us, uint, 0644);
+MODULE_PARM_DESC(sco_pace_us, "WCN3998: send SCO packets this many us after a received one (0: no pacing)");
+
+static bool sco_controller_wbs = true;
+module_param(sco_controller_wbs, bool, 0644);
+MODULE_PARM_DESC(sco_controller_wbs, "WCN3998: let the controller run mSBC and exchange 16 kHz PCM over HCI");
+
+#define QCA_SCO_TXQ_MAX	4
+
+static void qca_tx_queue(struct hci_uart *hu, struct sk_buff *skb)
 {
 	unsigned long flags = 0, idle_delay;
 	struct qca_data *qca = hu->priv;
-
-	BT_DBG("hu %p qca enq skb %p tx_ibs_state %d", hu, skb,
-	       qca->tx_ibs_state);
-
-	if (test_bit(QCA_SSR_TRIGGERED, &qca->flags)) {
-		/* As SSR is in progress, ignore the packets */
-		bt_dev_dbg(hu->hdev, "SSR is in progress");
-		kfree_skb(skb);
-		return 0;
-	}
-
-	/* Prepend skb with frame type */
-	memcpy(skb_push(skb, 1), &hci_skb_pkt_type(skb), 1);
 
 	spin_lock_irqsave(&qca->hci_ibs_lock, flags);
 
@@ -920,7 +942,7 @@ static int qca_enqueue(struct hci_uart *hu, struct sk_buff *skb)
 	    test_bit(QCA_SUSPENDING, &qca->flags)) {
 		skb_queue_tail(&qca->txq, skb);
 		spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
-		return 0;
+		return;
 	}
 
 	/* Act according to current state */
@@ -956,8 +978,73 @@ static int qca_enqueue(struct hci_uart *hu, struct sk_buff *skb)
 	}
 
 	spin_unlock_irqrestore(&qca->hci_ibs_lock, flags);
+}
 
+static enum hrtimer_restart qca_sco_timer(struct hrtimer *t)
+{
+	struct qca_data *qca = container_of(t, struct qca_data, sco_timer);
+	struct sk_buff *skb;
+
+	/* At the start of a stream wait for a second packet, so that a
+	 * late arrival later on does not leave a slot without data.
+	 */
+	if (ktime_ms_delta(ktime_get(), qca->sco_last_tx) > 50 &&
+	    skb_queue_len(&qca->sco_txq) < 2)
+		return HRTIMER_NORESTART;
+
+	skb = skb_dequeue(&qca->sco_txq);
+	if (skb) {
+		qca->sco_last_tx = ktime_get();
+		qca_tx_queue(qca->hu, skb);
+		hci_uart_tx_wakeup(qca->hu);
+	}
+	return HRTIMER_NORESTART;
+}
+
+static int qca_enqueue(struct hci_uart *hu, struct sk_buff *skb)
+{
+	struct qca_data *qca = hu->priv;
+	bool wcn3998 = qca_soc_type(hu) == QCA_WCN3998;
+
+	BT_DBG("hu %p qca enq skb %p tx_ibs_state %d", hu, skb,
+	       qca->tx_ibs_state);
+
+	if (test_bit(QCA_SSR_TRIGGERED, &qca->flags)) {
+		/* As SSR is in progress, ignore the packets */
+		bt_dev_dbg(hu->hdev, "SSR is in progress");
+		kfree_skb(skb);
+		return 0;
+	}
+
+	if (wcn3998 && sco_controller_wbs &&
+	    hci_skb_pkt_type(skb) == HCI_COMMAND_PKT && skb->len >= 20 &&
+	    get_unaligned_le16(skb->data) == HCI_OP_SETUP_SYNC_CONN &&
+	    get_unaligned_le16(skb->data + 15) == BT_VOICE_TRANSPARENT)
+		put_unaligned_le16(0x0063, skb->data + 15);
+
+	/* Prepend skb with frame type */
+	memcpy(skb_push(skb, 1), &hci_skb_pkt_type(skb), 1);
+
+	if (wcn3998 && sco_pace_us && hci_skb_pkt_type(skb) == HCI_SCODATA_PKT) {
+		if (skb_queue_len(&qca->sco_txq) >= QCA_SCO_TXQ_MAX)
+			kfree_skb(skb_dequeue(&qca->sco_txq));
+		skb_queue_tail(&qca->sco_txq, skb);
+		return 0;
+	}
+
+	qca_tx_queue(hu, skb);
 	return 0;
+}
+
+static int qca_recv_sco(struct hci_dev *hdev, struct sk_buff *skb)
+{
+	struct hci_uart *hu = hci_get_drvdata(hdev);
+	struct qca_data *qca = hu->priv;
+
+	if (sco_pace_us && qca_soc_type(hu) == QCA_WCN3998)
+		hrtimer_start(&qca->sco_timer, us_to_ktime(sco_pace_us),
+			      HRTIMER_MODE_REL_SOFT);
+	return hci_recv_frame(hdev, skb);
 }
 
 static int qca_ibs_sleep_ind(struct hci_dev *hdev, struct sk_buff *skb)
@@ -1269,7 +1356,7 @@ static int qca_recv_event(struct hci_dev *hdev, struct sk_buff *skb)
 
 static const struct h4_recv_pkt qca_recv_pkts[] = {
 	{ H4_RECV_ACL,             .recv = qca_recv_acl_data },
-	{ H4_RECV_SCO,             .recv = hci_recv_frame    },
+	{ H4_RECV_SCO,             .recv = qca_recv_sco      },
 	{ H4_RECV_EVENT,           .recv = qca_recv_event    },
 	{ H4_RECV_ISO,             .recv = hci_recv_frame    },
 	{ QCA_IBS_WAKE_IND_EVENT,  .recv = qca_ibs_wake_ind  },
