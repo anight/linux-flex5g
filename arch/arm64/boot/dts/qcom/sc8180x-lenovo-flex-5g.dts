@@ -714,6 +714,22 @@
 		};
 	};
 
+	/* The same for the secondary USB-C port (DP controller 1) */
+	dp1-dai-link {
+		link-name = "DP1 Playback";
+		cpu {
+			sound-dai = <&q6afedai DISPLAY_PORT_RX_1>;
+		};
+
+		platform {
+			sound-dai = <&q6routing>;
+		};
+
+		codec {
+			sound-dai = <&mdss_dp1>;
+		};
+	};
+
 	slim-dai-link {
 		link-name = "SLIM Playback";
 		cpu {
