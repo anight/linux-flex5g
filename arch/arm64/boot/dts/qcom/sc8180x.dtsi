@@ -3046,7 +3046,9 @@
 					<&mmss_noc MASTER_VIDEO_P0 0 &mc_virt SLAVE_EBI_CH0 0>;
 			interconnect-names = "cpu-cfg", "video-mem";
 
-			iommus = <&apps_smmu 0x1300 0x60>;
+			iommus = <&apps_smmu 0x2300 0x0>,
+				 <&apps_smmu 0x2320 0x0>,
+				 <&apps_smmu 0x2340 0x0>;
 
 			status = "disabled";
 
