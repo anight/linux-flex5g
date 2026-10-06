@@ -1667,7 +1667,17 @@ static int msm_dp_ctrl_link_train(struct msm_dp_ctrl_private *ctrl,
 	link_info.rate = ctrl->link->link_params.rate;
 	link_info.capabilities = DP_LINK_CAP_ENHANCED_FRAMING;
 
-	msm_dp_aux_link_configure(ctrl->aux, &link_info);
+	/*
+	 * A sink that does not answer here is gone (unplugged while the system
+	 * was suspended, for instance). Training it anyway only adds a long
+	 * AUX timeout for each step.
+	 */
+	ret = msm_dp_aux_link_configure(ctrl->aux, &link_info);
+	if (ret < 0) {
+		DRM_ERROR("link configuration failed. ret=%d\n", ret);
+		goto end;
+	}
+	ret = 0;
 
 	if (drm_dp_max_downspread(dpcd))
 		encoding[0] |= DP_SPREAD_AMP_0_5;
@@ -2376,6 +2386,9 @@ int msm_dp_ctrl_on_link(struct msm_dp_ctrl *msm_dp_ctrl,
 		rc = msm_dp_ctrl_setup_main_link(ctrl, panel, &training_step);
 		if (rc == 0) {
 			/* training completed successfully */
+			break;
+		} else if (training_step == DP_TRAINING_NONE) {
+			/* the sink did not take the link configuration */
 			break;
 		} else if (training_step == DP_TRAINING_1) {
 			/* link train_1 failed */
