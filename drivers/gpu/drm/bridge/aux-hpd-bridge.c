@@ -5,6 +5,7 @@
  * Author: Dmitry Baryshkov <dmitry.baryshkov@linaro.org>
  */
 #include <linux/auxiliary_bus.h>
+#include <linux/devm-helpers.h>
 #include <linux/export.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -18,6 +19,9 @@ static DEFINE_IDA(drm_aux_hpd_bridge_ida);
 struct drm_aux_hpd_bridge_data {
 	struct drm_bridge bridge;
 	struct device *dev;
+	struct work_struct hpd_work;
+	/* the last state passed to drm_aux_hpd_bridge_notify() */
+	enum drm_connector_status status;
 };
 
 static void drm_aux_hpd_bridge_release(struct device *dev)
@@ -154,9 +158,35 @@ void drm_aux_hpd_bridge_notify(struct device *dev, enum drm_connector_status sta
 	if (!data)
 		return;
 
+	WRITE_ONCE(data->status, status);
 	drm_bridge_hpd_notify(&data->bridge, status);
 }
 EXPORT_SYMBOL_GPL(drm_aux_hpd_bridge_notify);
+
+static void drm_aux_hpd_bridge_hpd_work(struct work_struct *work)
+{
+	struct drm_aux_hpd_bridge_data *data =
+		container_of(work, struct drm_aux_hpd_bridge_data, hpd_work);
+	enum drm_connector_status status = READ_ONCE(data->status);
+
+	if (status != connector_status_unknown)
+		drm_bridge_hpd_notify(&data->bridge, status);
+}
+
+/*
+ * Hot plug detection is off until the display driver has set up its
+ * connector and again from the start of system suspend to the end of resume.
+ * drm_bridge_hpd_notify() drops the events that arrive meanwhile, so a display
+ * plugged in or pulled out at such a time would go unnoticed. Deliver the last
+ * known state again once detection is on.
+ */
+static void drm_aux_hpd_bridge_hpd_enable(struct drm_bridge *bridge)
+{
+	struct drm_aux_hpd_bridge_data *data =
+		container_of(bridge, struct drm_aux_hpd_bridge_data, bridge);
+
+	schedule_work(&data->hpd_work);
+}
 
 static int drm_aux_hpd_bridge_attach(struct drm_bridge *bridge,
 				     struct drm_encoder *encoder,
@@ -170,12 +200,14 @@ static const struct drm_bridge_funcs drm_aux_hpd_bridge_funcs = {
 	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
 	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
 	.attach	= drm_aux_hpd_bridge_attach,
+	.hpd_enable = drm_aux_hpd_bridge_hpd_enable,
 };
 
 static int drm_aux_hpd_bridge_probe(struct auxiliary_device *auxdev,
 				    const struct auxiliary_device_id *id)
 {
 	struct drm_aux_hpd_bridge_data *data;
+	int ret;
 
 	data = devm_drm_bridge_alloc(&auxdev->dev,
 				     struct drm_aux_hpd_bridge_data, bridge,
@@ -184,6 +216,12 @@ static int drm_aux_hpd_bridge_probe(struct auxiliary_device *auxdev,
 		return PTR_ERR(data);
 
 	data->dev = &auxdev->dev;
+	data->status = connector_status_unknown;
+	ret = devm_work_autocancel(data->dev, &data->hpd_work,
+				   drm_aux_hpd_bridge_hpd_work);
+	if (ret)
+		return ret;
+
 	data->bridge.of_node = dev_get_platdata(data->dev);
 	data->bridge.ops = DRM_BRIDGE_OP_HPD;
 	data->bridge.type = id->driver_data;
