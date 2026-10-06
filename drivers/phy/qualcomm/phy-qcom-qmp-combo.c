@@ -4229,6 +4229,15 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	unsigned int val;
 	int ret;
 
+	/*
+	 * qmp_combo_usb_power_off() puts the PCS into power down, and only
+	 * qmp_combo_com_init() takes it out again. When the DP part holds the
+	 * common block (init_count > 0), qmp_combo_com_init() returns early, so
+	 * the PCS would stay powered down and the start below would time out
+	 * (seen on resume from system suspend with a DisplayPort sink attached).
+	 */
+	qphy_setbits(pcs, cfg->regs[QPHY_PCS_POWER_DOWN_CONTROL], SW_PWRDN);
+
 	qmp_configure(qmp->dev, serdes, cfg->serdes_tbl, cfg->serdes_tbl_num);
 
 	/* Tx, Rx, and PCS configurations */
