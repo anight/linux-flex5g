@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Lenovo Flex 5G: keyboard Fn lock and posture (laptop/tent/tablet) reporting.
+ * Lenovo Flex 5G: keyboard Fn lock, posture (laptop/tent/tablet) reporting
+ * and the standby notification that puts out the keyboard backlight and LEDs.
  *
  * The embedded controller is protocol compatible with the one in the Yoga
  * C630, so this is a sub-driver of lenovo-yoga-c630. The register and command
- * values come from the ACPI tables (GIO0._L08 event handler).
+ * values come from the ACPI tables (GIO0._L08 event handler, PEP0._DSM).
  */
 #include <linux/auxiliary_bus.h>
 #include <linux/bits.h>
@@ -15,6 +16,7 @@
 #include <linux/mutex.h>
 #include <linux/notifier.h>
 #include <linux/platform_data/lenovo-yoga-c630.h>
+#include <linux/pm.h>
 
 /* 0: laptop, 1: tent/stand, 2: tablet */
 #define FLEX5G_EC_REG_POSTURE		0x01
@@ -30,6 +32,16 @@
 #define FLEX5G_EC_LED_BANK		0x02
 #define FLEX5G_EC_LED_REG		0xa0
 #define FLEX5G_EC_LED_FN_LOCK		BIT(5)
+
+/*
+ * What ACPI does for the "display off" and "display on" functions of the
+ * modern standby _DSM (PEP0._DSM, functions 3 and 4): set one bit in this
+ * register. The EC switches the keyboard backlight and the LEDs it drives
+ * off and on with them; nothing else tells it that the machine sleeps.
+ */
+#define FLEX5G_EC_REG_STANDBY		0x0c
+#define FLEX5G_EC_STANDBY_DISPLAY_OFF	BIT(0)
+#define FLEX5G_EC_STANDBY_DISPLAY_ON	BIT(1)
 
 struct flex5g_ec {
 	struct yoga_c630_ec *ec;
@@ -222,6 +234,36 @@ static int flex5g_ec_probe(struct auxiliary_device *adev,
 	return 0;
 }
 
+static void flex5g_ec_standby(struct flex5g_ec *fec, u8 bit)
+{
+	int val;
+
+	guard(mutex)(&fec->lock);
+
+	val = yoga_c630_ec_read8(fec->ec, FLEX5G_EC_REG_STANDBY);
+	if (val >= 0)
+		val = yoga_c630_ec_write8(fec->ec, FLEX5G_EC_REG_STANDBY, val | bit);
+	if (val < 0)
+		dev_warn(fec->dev, "standby notification failed: %d\n", val);
+}
+
+/* Lights left on are no reason to refuse to sleep or to wake: no error out. */
+static int flex5g_ec_suspend(struct device *dev)
+{
+	flex5g_ec_standby(dev_get_drvdata(dev), FLEX5G_EC_STANDBY_DISPLAY_OFF);
+
+	return 0;
+}
+
+static int flex5g_ec_resume(struct device *dev)
+{
+	flex5g_ec_standby(dev_get_drvdata(dev), FLEX5G_EC_STANDBY_DISPLAY_ON);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(flex5g_ec_pm_ops, flex5g_ec_suspend, flex5g_ec_resume);
+
 static const struct auxiliary_device_id flex5g_ec_id_table[] = {
 	{ .name = YOGA_C630_MOD_NAME "." YOGA_C630_DEV_FLEX5G, },
 	{}
@@ -234,9 +276,10 @@ static struct auxiliary_driver flex5g_ec_driver = {
 	.probe = flex5g_ec_probe,
 	.driver = {
 		.dev_groups = flex5g_ec_groups,
+		.pm = pm_sleep_ptr(&flex5g_ec_pm_ops),
 	},
 };
 module_auxiliary_driver(flex5g_ec_driver);
 
-MODULE_DESCRIPTION("Lenovo Flex 5G Fn lock and posture switch");
+MODULE_DESCRIPTION("Lenovo Flex 5G Fn lock, posture switch and standby notification");
 MODULE_LICENSE("GPL");
