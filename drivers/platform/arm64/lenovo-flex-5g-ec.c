@@ -12,11 +12,14 @@
 #include <linux/cleanup.h>
 #include <linux/device.h>
 #include <linux/input.h>
+#include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/notifier.h>
 #include <linux/platform_data/lenovo-yoga-c630.h>
 #include <linux/pm.h>
+
+#include <drm/drm_panel.h>
 
 /* 0: laptop, 1: tent/stand, 2: tablet */
 #define FLEX5G_EC_REG_POSTURE		0x01
@@ -37,7 +40,8 @@
  * What ACPI does for the "display off" and "display on" functions of the
  * modern standby _DSM (PEP0._DSM, functions 3 and 4): set one bit in this
  * register. The EC switches the keyboard backlight and the LEDs it drives
- * off and on with them; nothing else tells it that the machine sleeps.
+ * off and on with them; nothing else tells it that the screen is dark or
+ * that the machine sleeps.
  */
 #define FLEX5G_EC_REG_STANDBY		0x0c
 #define FLEX5G_EC_STANDBY_DISPLAY_OFF	BIT(0)
@@ -48,7 +52,9 @@ struct flex5g_ec {
 	struct device *dev;
 	struct input_dev *idev;
 	struct notifier_block nb;
+	struct drm_panel_follower follower;
 	struct mutex lock;	/* serialises the Fn lock sequence */
+	bool display_off;	/* what the EC was told last */
 };
 
 static int flex5g_ec_get_fn_lock(struct flex5g_ec *fec)
@@ -182,6 +188,62 @@ static struct attribute *flex5g_ec_attrs[] = {
 };
 ATTRIBUTE_GROUPS(flex5g_ec);
 
+static void flex5g_ec_standby(struct flex5g_ec *fec, u8 bit)
+{
+	int val;
+
+	guard(mutex)(&fec->lock);
+
+	val = yoga_c630_ec_read8(fec->ec, FLEX5G_EC_REG_STANDBY);
+	if (val >= 0)
+		val = yoga_c630_ec_write8(fec->ec, FLEX5G_EC_REG_STANDBY, val | bit);
+	if (val < 0)
+		dev_warn(fec->dev, "standby notification failed: %d\n", val);
+	else
+		fec->display_off = bit == FLEX5G_EC_STANDBY_DISPLAY_OFF;
+}
+
+/*
+ * With a "panel" in the EC's device tree node the notification follows that
+ * panel, as it follows the display under ACPI: off when the screen blanks,
+ * which includes going to sleep, and on when it lights up again.
+ */
+static int flex5g_ec_panel_enabled(struct drm_panel_follower *follower)
+{
+	struct flex5g_ec *fec = container_of(follower, struct flex5g_ec, follower);
+
+	flex5g_ec_standby(fec, FLEX5G_EC_STANDBY_DISPLAY_ON);
+
+	return 0;
+}
+
+static int flex5g_ec_panel_disabling(struct drm_panel_follower *follower)
+{
+	struct flex5g_ec *fec = container_of(follower, struct flex5g_ec, follower);
+
+	/*
+	 * Not when the screen goes off because the machine shuts down or
+	 * restarts. The EC keeps what it was told across a restart, and the
+	 * firmware then shows its logo on a screen the EC holds dim.
+	 */
+	if (system_state >= SYSTEM_HALT && system_state <= SYSTEM_RESTART)
+		return 0;
+
+	flex5g_ec_standby(fec, FLEX5G_EC_STANDBY_DISPLAY_OFF);
+
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs flex5g_ec_follower_funcs = {
+	.panel_enabled = flex5g_ec_panel_enabled,
+	.panel_disabling = flex5g_ec_panel_disabling,
+};
+
+static void flex5g_ec_remove_follower(void *data)
+{
+	drm_panel_remove_follower(data);
+}
+
 static void flex5g_ec_unregister_notify(void *data)
 {
 	struct flex5g_ec *fec = data;
@@ -231,38 +293,60 @@ static int flex5g_ec_probe(struct auxiliary_device *adev,
 
 	flex5g_ec_report_posture(fec);
 
+	/* the panel is named in the node of the EC itself, our parent */
+	if (drm_is_panel_follower(dev->parent)) {
+		fec->follower.funcs = &flex5g_ec_follower_funcs;
+		ret = drm_panel_add_follower(dev->parent, &fec->follower);
+		if (ret)
+			return ret;
+
+		ret = devm_add_action_or_reset(dev, flex5g_ec_remove_follower,
+					       &fec->follower);
+		if (ret)
+			return ret;
+	}
+
 	return 0;
 }
 
-static void flex5g_ec_standby(struct flex5g_ec *fec, u8 bit)
-{
-	int val;
-
-	guard(mutex)(&fec->lock);
-
-	val = yoga_c630_ec_read8(fec->ec, FLEX5G_EC_REG_STANDBY);
-	if (val >= 0)
-		val = yoga_c630_ec_write8(fec->ec, FLEX5G_EC_REG_STANDBY, val | bit);
-	if (val < 0)
-		dev_warn(fec->dev, "standby notification failed: %d\n", val);
-}
-
-/* Lights left on are no reason to refuse to sleep or to wake: no error out. */
+/*
+ * Without a panel to follow, system sleep is all there is to go by. Lights
+ * left on are no reason to refuse to sleep or to wake: no error out.
+ */
 static int flex5g_ec_suspend(struct device *dev)
 {
-	flex5g_ec_standby(dev_get_drvdata(dev), FLEX5G_EC_STANDBY_DISPLAY_OFF);
+	struct flex5g_ec *fec = dev_get_drvdata(dev);
+
+	if (!fec->follower.panel)
+		flex5g_ec_standby(fec, FLEX5G_EC_STANDBY_DISPLAY_OFF);
 
 	return 0;
 }
 
 static int flex5g_ec_resume(struct device *dev)
 {
-	flex5g_ec_standby(dev_get_drvdata(dev), FLEX5G_EC_STANDBY_DISPLAY_ON);
+	struct flex5g_ec *fec = dev_get_drvdata(dev);
+
+	if (!fec->follower.panel)
+		flex5g_ec_standby(fec, FLEX5G_EC_STANDBY_DISPLAY_ON);
 
 	return 0;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(flex5g_ec_pm_ops, flex5g_ec_suspend, flex5g_ec_resume);
+
+/*
+ * The screen may have been dark already when the shutdown or restart began
+ * (blanked, or the lid closed): leave the EC in the state the firmware
+ * expects to find it in.
+ */
+static void flex5g_ec_shutdown(struct auxiliary_device *adev)
+{
+	struct flex5g_ec *fec = dev_get_drvdata(&adev->dev);
+
+	if (fec->display_off)
+		flex5g_ec_standby(fec, FLEX5G_EC_STANDBY_DISPLAY_ON);
+}
 
 static const struct auxiliary_device_id flex5g_ec_id_table[] = {
 	{ .name = YOGA_C630_MOD_NAME "." YOGA_C630_DEV_FLEX5G, },
@@ -274,6 +358,7 @@ static struct auxiliary_driver flex5g_ec_driver = {
 	.name = YOGA_C630_DEV_FLEX5G,
 	.id_table = flex5g_ec_id_table,
 	.probe = flex5g_ec_probe,
+	.shutdown = flex5g_ec_shutdown,
 	.driver = {
 		.dev_groups = flex5g_ec_groups,
 		.pm = pm_sleep_ptr(&flex5g_ec_pm_ops),

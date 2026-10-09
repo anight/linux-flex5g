@@ -58,11 +58,14 @@ config EC_LENOVO_FLEX_5G
 	tristate "Lenovo Flex 5G Fn lock and posture switch"
 	depends on EC_LENOVO_YOGA_C630
 	depends on INPUT
+	depends on DRM || DRM=n
 	help
 	  Sub-driver of the Lenovo Yoga C630 Embedded Controller driver for the
 	  Lenovo Flex 5G, whose EC uses the same protocol. It handles the
-	  keyboard's Fn lock (Fn+Esc and a sysfs attribute) and reports the
-	  laptop/tent/tablet posture as a tablet-mode switch.
+	  keyboard's Fn lock (Fn+Esc and a sysfs attribute), reports the
+	  laptop/tent/tablet posture as a tablet-mode switch, and tells the EC
+	  when the screen goes dark or the system sleeps, so that it puts out
+	  the keyboard backlight and its LEDs.
 
 	  Say M or Y here to include this support.
 
