@@ -6,6 +6,7 @@
  */
 #include <linux/auxiliary_bus.h>
 #include <linux/devm-helpers.h>
+#include <linux/jiffies.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/nvmem-consumer.h>
@@ -104,6 +105,9 @@ enum qcom_battmgr_variant {
 #define CHARGE_CTRL_END_THR_MIN		55
 #define CHARGE_CTRL_END_THR_MAX		100
 #define CHARGE_CTRL_DELTA_SOC		5
+
+/* How long a battery status read from the firmware is good for */
+#define BATTMGR_STATUS_CACHE_TIME	HZ
 
 struct qcom_battmgr_enable_request {
 	struct pmic_glink_hdr hdr;
@@ -328,6 +332,15 @@ struct qcom_battmgr {
 
 	struct qcom_battmgr_info info;
 	struct qcom_battmgr_status status;
+	/*
+	 * @status is reused for BATTMGR_STATUS_CACHE_TIME, unless the firmware
+	 * sent a notification since it was requested: @notifications counts
+	 * those, @status_seq is its value at the time of the request.
+	 */
+	atomic_t notifications;
+	int status_seq;
+	unsigned long status_time;
+	bool status_valid;
 	struct qcom_battmgr_ac ac;
 	struct qcom_battmgr_usb usb;
 	struct qcom_battmgr_wireless wireless;
@@ -473,7 +486,8 @@ static int qcom_battmgr_bat_sm8350_update(struct qcom_battmgr *battmgr,
 static int qcom_battmgr_bat_sc8280xp_update(struct qcom_battmgr *battmgr,
 					    enum power_supply_property psp)
 {
-	int ret;
+	int ret = 0;
+	int seq;
 
 	mutex_lock(&battmgr->lock);
 
@@ -484,9 +498,21 @@ static int qcom_battmgr_bat_sc8280xp_update(struct qcom_battmgr *battmgr,
 		battmgr->info.valid = true;
 	}
 
-	ret = qcom_battmgr_update_status(battmgr);
-	if (ret < 0)
-		goto out_unlock;
+	/*
+	 * A reader of the uevent file, or the uevent itself, asks for every
+	 * property in turn. One request to the firmware serves them all.
+	 */
+	seq = atomic_read(&battmgr->notifications);
+	if (!battmgr->status_valid || battmgr->status_seq != seq ||
+	    time_after(jiffies, battmgr->status_time + BATTMGR_STATUS_CACHE_TIME)) {
+		battmgr->status_valid = false;
+		ret = qcom_battmgr_update_status(battmgr);
+		if (ret < 0)
+			goto out_unlock;
+		battmgr->status_seq = seq;
+		battmgr->status_time = jiffies;
+		battmgr->status_valid = true;
+	}
 
 	if (psp == POWER_SUPPLY_PROP_TIME_TO_FULL_AVG) {
 		ret = qcom_battmgr_update_charge_time(battmgr);
@@ -1200,6 +1226,8 @@ static void qcom_battmgr_notification(struct qcom_battmgr *battmgr,
 		return;
 	}
 
+	atomic_inc(&battmgr->notifications);
+
 	notification = le32_to_cpu(msg->notification);
 	notification &= 0xff;
 	switch (notification) {
@@ -1604,6 +1632,7 @@ static void qcom_battmgr_pdr_notify(void *priv, int state)
 	struct qcom_battmgr *battmgr = priv;
 
 	if (state == SERVREG_SERVICE_STATE_UP) {
+		atomic_inc(&battmgr->notifications);
 		battmgr->service_up = true;
 		schedule_work(&battmgr->enable_work);
 	} else {
