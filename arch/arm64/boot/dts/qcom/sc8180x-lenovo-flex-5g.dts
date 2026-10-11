@@ -50,6 +50,23 @@
 		};
 	};
 
+	/*
+	 * ACPI FPRT (GXFP55A4): the sensor's SPI bus belongs to the secure
+	 * world, where the "fingerpr" application drives it. Linux has the
+	 * reset and interrupt lines only; there is no supply to switch.
+	 */
+	fingerprint {
+		compatible = "goodix,gxfp55a4";
+
+		interrupts-extended = <&tlmm 118 IRQ_TYPE_EDGE_RISING>;
+		reset-gpios = <&tlmm 29 GPIO_ACTIVE_LOW>;
+
+		firmware-name = "fingerpr";
+
+		pinctrl-0 = <&fp_int_default>, <&fp_reset_default>;
+		pinctrl-names = "default";
+	};
+
 	pmic-glink {
 		compatible = "qcom,sc8180x-pmic-glink", "qcom,pmic-glink";
 
@@ -1020,6 +1037,21 @@
 	edp_hpd_active: epd-hpd-active-state {
 		pins = "gpio10";
 		function = "edp_hot";
+	};
+
+	fp_int_default: fp-int-default-state {
+		pins = "gpio118";
+		function = "gpio";
+
+		bias-disable;
+	};
+
+	fp_reset_default: fp-reset-default-state {
+		pins = "gpio29";
+		function = "gpio";
+
+		bias-disable;
+		drive-strength = <2>;
 	};
 
 	hall_int_active_state: hall-int-active-state {

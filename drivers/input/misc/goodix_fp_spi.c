@@ -644,6 +644,7 @@ ATTRIBUTE_GROUPS(gf);
 
 static const struct of_device_id gf_of_match[] = {
 	{ .compatible = "goodix,gf3626" },
+	{ .compatible = "goodix,gxfp55a4" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, gf_of_match);
