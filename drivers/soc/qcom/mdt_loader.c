@@ -15,6 +15,7 @@
 #include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/overflow.h>
 #include <linux/firmware/qcom/qcom_pas.h>
 #include <linux/sizes.h>
 #include <linux/slab.h>
@@ -81,11 +82,10 @@ static bool mdt_phdr_loadable(const struct elf32_phdr *phdr)
 	return true;
 }
 
-static ssize_t mdt_load_split_segment(void *ptr, const struct elf32_phdr *phdrs,
-				      unsigned int segment, const char *fw_name,
-				      struct device *dev)
+static ssize_t mdt_load_split_file(void *ptr, size_t filesz,
+				   unsigned int segment, const char *fw_name,
+				   struct device *dev)
 {
-	const struct elf32_phdr *phdr = &phdrs[segment];
 	const struct firmware *seg_fw;
 	ssize_t ret;
 
@@ -98,13 +98,13 @@ static ssize_t mdt_load_split_segment(void *ptr, const struct elf32_phdr *phdrs,
 
 	sprintf(seg_name + strlen(fw_name) - 3, "b%02d", segment);
 	ret = request_firmware_into_buf(&seg_fw, seg_name, dev,
-					ptr, phdr->p_filesz);
+					ptr, filesz);
 	if (ret) {
 		dev_err(dev, "error %zd loading %s\n", ret, seg_name);
 		return ret;
 	}
 
-	if (seg_fw->size != phdr->p_filesz) {
+	if (seg_fw->size != filesz) {
 		dev_err(dev,
 			"failed to load segment %d from truncated file %s\n",
 			segment, seg_name);
@@ -114,6 +114,97 @@ static ssize_t mdt_load_split_segment(void *ptr, const struct elf32_phdr *phdrs,
 	release_firmware(seg_fw);
 
 	return ret;
+}
+
+static ssize_t mdt_load_split_segment(void *ptr, const struct elf32_phdr *phdrs,
+				      unsigned int segment, const char *fw_name,
+				      struct device *dev)
+{
+	return mdt_load_split_file(ptr, phdrs[segment].p_filesz, segment,
+				   fw_name, dev);
+}
+
+/*
+ * The image functions further down also take 64-bit images, which the loading
+ * functions do not: the firmware of a remote processor is a 32-bit ELF, a QSEE
+ * application may be either.
+ */
+static bool mdt_image_is_elf64(const struct firmware *fw)
+{
+	return fw->size > EI_CLASS && fw->data[EI_CLASS] == ELFCLASS64;
+}
+
+/*
+ * Size of a 64-bit image as one contiguous blob and, with @mem, the blob
+ * itself: the same as qcom_mdt_get_image_size() and qcom_mdt_read_image() do
+ * for a 32-bit one.
+ */
+static ssize_t mdt_image64(struct device *dev, const struct firmware *fw,
+			   const char *fw_name, void *mem, size_t mem_size)
+{
+	const struct elf64_phdr *phdrs;
+	const struct elf64_hdr *ehdr;
+	size_t size = fw->size;
+	bool split = false;
+	size_t off;
+	ssize_t ret;
+	int i;
+
+	if (fw->size < sizeof(*ehdr))
+		return -EINVAL;
+
+	ehdr = (struct elf64_hdr *)fw->data;
+
+	if (memcmp(ehdr->e_ident, ELFMAG, SELFMAG) ||
+	    ehdr->e_phentsize != sizeof(*phdrs) ||
+	    size_add(size_mul(sizeof(*phdrs), ehdr->e_phnum), ehdr->e_phoff) > fw->size)
+		return -EINVAL;
+
+	phdrs = (struct elf64_phdr *)(fw->data + ehdr->e_phoff);
+
+	for (i = 0; i < ehdr->e_phnum; i++) {
+		if (!phdrs[i].p_filesz)
+			continue;
+
+		if (phdrs[i].p_offset > fw->size ||
+		    phdrs[i].p_filesz > fw->size - phdrs[i].p_offset)
+			split = true;
+
+		if (check_add_overflow(size, phdrs[i].p_filesz, &size) ||
+		    size > SSIZE_MAX)
+			return -EINVAL;
+	}
+
+	/* A single-file image already is the blob. */
+	if (!split)
+		size = fw->size;
+
+	if (!mem)
+		return size;
+
+	if (mem_size < size)
+		return -ENOSPC;
+
+	memcpy(mem, fw->data, fw->size);
+
+	if (!split)
+		return size;
+
+	off = fw->size;
+
+	for (i = 0; i < ehdr->e_phnum; i++) {
+		if (!phdrs[i].p_filesz)
+			continue;
+
+		ret = mdt_load_split_file(mem + off, phdrs[i].p_filesz, i,
+					  fw_name, dev);
+		if (ret)
+			return ret;
+
+		off += phdrs[i].p_filesz;
+	}
+
+	return off;
 }
 
 /**
@@ -204,6 +295,9 @@ ssize_t qcom_mdt_get_image_size(const struct firmware *fw)
 	size_t size;
 	int i;
 
+	if (mdt_image_is_elf64(fw))
+		return mdt_image64(NULL, fw, NULL, NULL, 0);
+
 	if (!mdt_header_valid(fw))
 		return -EINVAL;
 
@@ -262,6 +356,9 @@ ssize_t qcom_mdt_read_image(struct device *dev, const struct firmware *fw,
 	size_t off;
 	ssize_t ret;
 	int i;
+
+	if (mdt_image_is_elf64(fw))
+		return mdt_image64(dev, fw, fw_name, mem, mem_size);
 
 	ret = qcom_mdt_get_image_size(fw);
 	if (ret < 0)
