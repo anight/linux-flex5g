@@ -126,6 +126,7 @@ enum qcom_scm_qseecom_tz_cmd_app {
 	QSEECOM_TZ_CMD_APP_SEND			= 1,
 	QSEECOM_TZ_CMD_APP_SHUTDOWN		= 2,
 	QSEECOM_TZ_CMD_APP_LOOKUP		= 3,
+	QSEECOM_TZ_CMD_REGISTER_LOG_BUF		= 6,	/* on QSEECOM_TZ_SVC_APP_MGR */
 };
 
 enum qcom_scm_qseecom_tz_cmd_listener {
@@ -2618,6 +2619,43 @@ int qcom_scm_qseecom_app_shutdown(u32 app_id)
 	return 0;
 }
 EXPORT_SYMBOL_GPL(qcom_scm_qseecom_app_shutdown);
+
+/**
+ * qcom_scm_qseecom_register_log_buf() - Give QSEE a buffer for its log.
+ * @buf: Buffer (must be TZ memory).
+ * @len: Length of @buf.
+ *
+ * QSEE and its applications write their log messages into @buf from then on:
+ * a position (two 16-bit words, wrap count and offset) followed by a ring of
+ * text. There is no call to take the buffer back, so it has to stay allocated.
+ *
+ * Return: Zero on success, nonzero on failure.
+ */
+int qcom_scm_qseecom_register_log_buf(void *buf, size_t len)
+{
+	struct qcom_scm_qseecom_resp res = {};
+	struct qcom_scm_desc desc = {};
+	phys_addr_t phys;
+	int status;
+
+	phys = qcom_tzmem_to_phys(buf);
+	if (!phys || !len)
+		return -EINVAL;
+
+	desc.owner = QSEECOM_TZ_OWNER_QSEE_OS;
+	desc.svc = QSEECOM_TZ_SVC_APP_MGR;
+	desc.cmd = QSEECOM_TZ_CMD_REGISTER_LOG_BUF;
+	desc.arginfo = QCOM_SCM_ARGS(2, QCOM_SCM_RW, QCOM_SCM_VAL);
+	desc.args[0] = phys;
+	desc.args[1] = len;
+
+	status = qcom_scm_qseecom_call(&desc, &res);
+	if (status)
+		return status;
+
+	return res.result == QSEECOM_RESULT_SUCCESS ? 0 : -EIO;
+}
+EXPORT_SYMBOL_GPL(qcom_scm_qseecom_register_log_buf);
 
 /**
  * qcom_scm_qseecom_app_send() - Send to and receive data from a given QSEE app.
