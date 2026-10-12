@@ -974,12 +974,8 @@
 
 	status = "okay";
 
-	/*
-	 * Encoding crashes the video firmware (NoC error, "CVP access fault")
-	 * and the recovery hangs the system.
-	 */
 	video-encoder {
-		status = "disabled";
+		status = "okay";
 	};
 };
 

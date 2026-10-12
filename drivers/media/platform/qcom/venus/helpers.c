@@ -445,12 +445,11 @@ static void return_buf_error(struct venus_inst *inst,
 }
 
 static void
-put_ts_metadata(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
+put_ts_metadata(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf, u64 ts_us)
 {
 	struct vb2_buffer *vb = &vbuf->vb2_buf;
 	unsigned int i;
 	int slot = -1;
-	u64 ts_us = vb->timestamp;
 
 	for (i = 0; i < ARRAY_SIZE(inst->tss); i++) {
 		if (!inst->tss[i].used) {
@@ -463,8 +462,6 @@ put_ts_metadata(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 		dev_dbg(inst->core->dev, VDBGL "no free slot\n");
 		return;
 	}
-
-	do_div(ts_us, NSEC_PER_USEC);
 
 	inst->tss[slot].used = true;
 	inst->tss[slot].flags = vbuf->flags;
@@ -520,7 +517,19 @@ session_process_buf(struct venus_inst *inst, struct vb2_v4l2_buffer *vbuf)
 			fdata.flags |= HFI_BUFFERFLAG_EOS;
 
 		if (inst->session_type == VIDC_SESSION_TYPE_DEC)
-			put_ts_metadata(inst, vbuf);
+			put_ts_metadata(inst, vbuf, fdata.timestamp);
+
+		if (IS_IRIS1(inst->core) && inst->session_type == VIDC_SESSION_TYPE_ENC &&
+		    !inst->controls.enc.frame_skip_mode && fdata.filled_len) {
+			/*
+			 * V4L2 timestamps may be opaque frame IDs. Iris1 uses them
+			 * for RC even in CFR, so supply nominal frame times and keep
+			 * the original tags for the capture queue.
+			 */
+			fdata.timestamp = div_u64(inst->enc_frame_count++ * USEC_PER_SEC,
+						  inst->fps);
+			put_ts_metadata(inst, vbuf, fdata.timestamp);
+		}
 
 		venus_pm_load_scale(inst);
 	} else if (type == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE) {

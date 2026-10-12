@@ -440,6 +440,7 @@ enum venus_inst_modes {
  * @hfi_codec:		current codec for this instance in HFI space
  * @sequence_cap:	a sequence counter for capture queue
  * @sequence_out:	a sequence counter for output queue
+ * @enc_frame_count:	input frame counter for Iris1 CFR firmware timestamps
  * @m2m_dev:	a reference to m2m device structure
  * @m2m_ctx:	a reference to m2m context structure
  * @ctx_q_lock:	a lock to serialize video device ioctl calls
@@ -511,6 +512,7 @@ struct venus_inst {
 	u32 hfi_codec;
 	u32 sequence_cap;
 	u32 sequence_out;
+	u64 enc_frame_count;
 	struct v4l2_m2m_dev *m2m_dev;
 	struct v4l2_m2m_ctx *m2m_ctx;
 	struct mutex ctx_q_lock;

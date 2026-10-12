@@ -440,12 +440,18 @@ int venc_ctrl_init(struct venus_inst *inst)
 	if (ret)
 		return ret;
 
+	/*
+	 * Iris1 VBR enables a CVP path that faults in VIDEO.IR.1.2 firmware.
+	 * Expose CBR with frame RC and no B frames, as validated on this platform.
+	 */
 	v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &venc_ctrl_ops,
 		V4L2_CID_MPEG_VIDEO_BITRATE_MODE,
 		V4L2_MPEG_VIDEO_BITRATE_MODE_CBR,
+		IS_IRIS1(inst->core) ? BIT(V4L2_MPEG_VIDEO_BITRATE_MODE_VBR) :
 		~((1 << V4L2_MPEG_VIDEO_BITRATE_MODE_VBR) |
 		  (1 << V4L2_MPEG_VIDEO_BITRATE_MODE_CBR) |
 		  (1 << V4L2_MPEG_VIDEO_BITRATE_MODE_CQ)),
+		IS_IRIS1(inst->core) ? V4L2_MPEG_VIDEO_BITRATE_MODE_CBR :
 		V4L2_MPEG_VIDEO_BITRATE_MODE_VBR);
 
 	v4l2_ctrl_new_std_menu(&inst->ctrl_handler, &venc_ctrl_ops,
@@ -620,7 +626,7 @@ int venc_ctrl_init(struct venus_inst *inst)
 		V4L2_CID_MPEG_VIDEO_VPX_MAX_QP, 1, 128, 1, 128);
 
 	v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
-		V4L2_CID_MPEG_VIDEO_B_FRAMES, 0, 4, 1, 0);
+		V4L2_CID_MPEG_VIDEO_B_FRAMES, 0, IS_IRIS1(inst->core) ? 0 : 4, 1, 0);
 
 	v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
 		V4L2_CID_MPEG_VIDEO_H264_I_PERIOD, 0, (1 << 16) - 1, 1, 0);
@@ -629,7 +635,8 @@ int venc_ctrl_init(struct venus_inst *inst)
 			  V4L2_CID_MPEG_VIDEO_FORCE_KEY_FRAME, 0, 0, 0, 0);
 
 	v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
-			  V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE, 0, 1, 1, 1);
+			  V4L2_CID_MPEG_VIDEO_FRAME_RC_ENABLE,
+			  IS_IRIS1(inst->core) ? 1 : 0, 1, 1, 1);
 
 	v4l2_ctrl_new_std(&inst->ctrl_handler, &venc_ctrl_ops,
 			  V4L2_CID_MPEG_VIDEO_CONSTANT_QUALITY, 0, 100, 1, 0);

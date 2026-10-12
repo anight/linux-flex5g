@@ -830,6 +830,15 @@ static int venc_set_properties(struct venus_inst *inst)
 	else if (ctr->bitrate_mode == V4L2_MPEG_VIDEO_BITRATE_MODE_CQ)
 		rate_control = HFI_RATE_CONTROL_CQ;
 
+	/*
+	 * SC8180X's VIDEO.IR.1.2 firmware faults in the VBR CVP path.
+	 * Only the native OX CBR modes have been validated on Iris1.
+	 */
+	if (IS_IRIS1(inst->core) &&
+	    rate_control != HFI_RATE_CONTROL_CBR_CFR &&
+	    rate_control != HFI_RATE_CONTROL_CBR_VFR)
+		return -EINVAL;
+
 	ptype = HFI_PROPERTY_PARAM_VENC_RATE_CONTROL;
 	ret = hfi_session_set_property(inst, ptype, &rate_control);
 	if (ret)
@@ -1266,6 +1275,8 @@ static int venc_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	inst->sequence_cap = 0;
 	inst->sequence_out = 0;
+	inst->enc_frame_count = 0;
+	memset(inst->tss, 0, sizeof(inst->tss));
 
 	ret = venc_pm_get(inst);
 	if (ret)
@@ -1372,6 +1383,9 @@ static void venc_buf_done(struct venus_inst *inst, unsigned int buf_type,
 		vb2_set_plane_payload(vb, 0, bytesused + data_offset);
 		vb->planes[0].data_offset = data_offset;
 		vb->timestamp = timestamp_us * NSEC_PER_USEC;
+		if (IS_IRIS1(inst->core) && !inst->controls.enc.frame_skip_mode &&
+		    bytesused && !(hfi_flags & HFI_BUFFERFLAG_CODECCONFIG))
+			venus_helper_get_ts_metadata(inst, timestamp_us, vbuf);
 		vbuf->sequence = inst->sequence_cap++;
 		if ((vbuf->flags & V4L2_BUF_FLAG_LAST) &&
 		    inst->enc_state == VENUS_ENC_STATE_DRAIN) {
