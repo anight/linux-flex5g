@@ -2719,6 +2719,19 @@ static int ath10k_wmi_10_4_op_pull_ch_info_ev(struct ath10k *ar,
 }
 
 /*
+ * WCN3990 firmware reports channel info for frequency 0 at every scan, for
+ * no channel at all; it carries nothing to record, so do not warn about it.
+ */
+static void ath10k_chan_info_bad_freq(struct ath10k *ar, u32 freq, int idx)
+{
+	if (!freq)
+		ath10k_dbg(ar, ATH10K_DBG_WMI, "chan info: frequency 0, ignored\n");
+	else
+		ath10k_warn(ar, "chan info: invalid frequency %d (idx %d out of bounds)\n",
+			    freq, idx);
+}
+
+/*
  * Handle the channel info event for firmware which only sends one
  * chan_info event per scanned channel.
  */
@@ -2735,8 +2748,7 @@ static void ath10k_wmi_event_chan_info_unpaired(struct ath10k *ar,
 
 	idx = freq_to_idx(ar, params->freq);
 	if (idx >= ARRAY_SIZE(ar->survey)) {
-		ath10k_warn(ar, "chan info: invalid frequency %d (idx %d out of bounds)\n",
-			    params->freq, idx);
+		ath10k_chan_info_bad_freq(ar, params->freq, idx);
 		return;
 	}
 
@@ -2766,8 +2778,7 @@ static void ath10k_wmi_event_chan_info_paired(struct ath10k *ar,
 
 	idx = freq_to_idx(ar, params->freq);
 	if (idx >= ARRAY_SIZE(ar->survey)) {
-		ath10k_warn(ar, "chan info: invalid frequency %d (idx %d out of bounds)\n",
-			    params->freq, idx);
+		ath10k_chan_info_bad_freq(ar, params->freq, idx);
 		return;
 	}
 
