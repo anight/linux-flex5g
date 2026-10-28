@@ -2277,10 +2277,10 @@ static irqreturn_t wcd934x_slim_irq_handler(int irq, void *data)
 			}
 		}
 
+		/* the normal end of a stream, not an error */
 		if (val & WCD934X_SLIM_IRQ_PORT_CLOSED)
-			dev_err_ratelimited(wcd->dev,
-					    "Port Closed %s port %d, value %x\n",
-					    (tx ? "TX" : "RX"), port_id, val);
+			dev_dbg(wcd->dev, "Port Closed %s port %d, value %x\n",
+				(tx ? "TX" : "RX"), port_id, val);
 
 		regmap_write(wcd->if_regmap,
 			     WCD934X_SLIM_PGD_PORT_INT_CLR_RX_0 + (j / 8),
