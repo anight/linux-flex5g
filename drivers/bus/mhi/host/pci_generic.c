@@ -1504,6 +1504,16 @@ static void mhi_pci_remove(struct pci_dev *pdev)
 		mhi_soc_reset(mhi_cntrl);
 
 	mhi_unregister_controller(mhi_cntrl);
+
+	/*
+	 * Suspend leaves the device disabled (mhi_pci_runtime_suspend()), and
+	 * a resume whose pci_enable_device() failed leaves it so too. If the
+	 * device goes away in that state, e.g. removed by pciehp because the
+	 * link did not come back from system suspend, the managed disable at
+	 * detach would disable it a second time and underflow enable_cnt.
+	 */
+	if (!pci_is_enabled(pdev))
+		pcim_pin_device(pdev);
 }
 
 static void mhi_pci_shutdown(struct pci_dev *pdev)
