@@ -174,8 +174,13 @@ static void gf_sendnlmsg(u8 event)
 	NETLINK_CB(skb).dst_group = 0;
 
 	ret = netlink_unicast(nl_sk, skb, nl_pid, MSG_DONTWAIT);
-	if (ret < 0)
+	if (ret == -ECONNREFUSED) {
+		/* the registered process has gone; wait for the next one */
+		pr_debug("HAL netlink pid %u gone\n", nl_pid);
+		nl_pid = 0;
+	} else if (ret < 0) {
 		pr_err("failed to send netlink event to user space: %d\n", ret);
+	}
 }
 
 static void gf_nl_data_ready(struct sk_buff *skb)
