@@ -854,11 +854,7 @@ static int qseecom_tee_invoke_func(struct tee_context *ctx,
 	}
 
 	{
-		struct qcom_tzmem_pool_config bc = {
-			.policy = QCOM_TZMEM_POLICY_STATIC,
-		};
-		struct qcom_tzmem_pool *bp;
-		size_t need, off;
+		size_t need, len, off;
 		void *b;
 		unsigned int k;
 
@@ -882,20 +878,20 @@ static int qseecom_tee_invoke_func(struct tee_context *ctx,
 		if (need < req_size || need > QSEECOM_TEE_MAX_XFER)
 			return -EINVAL;
 
-		bc.initial_size = PAGE_ALIGN(need) + PAGE_SIZE;
-		bc.max_size = bc.initial_size;
-
-		bp = qcom_tzmem_pool_new(&bc);
-		if (IS_ERR(bp))
-			return PTR_ERR(bp);
-
-		b = qcom_tzmem_alloc(bp, bc.initial_size, GFP_KERNEL);
-		if (!b) {
-			qcom_tzmem_pool_free(bp);
+		/*
+		 * From the device's TZ pool, which keeps what it has grown to,
+		 * rather than from a pool of its own per command: that one
+		 * was a fresh physically contiguous allocation every time
+		 * (608 KiB per fingerprint command), which after days of
+		 * uptime CMA could not satisfy and the page allocator might
+		 * not either. The pool memory is reused, so clear all of it.
+		 */
+		len = PAGE_ALIGN(need) + PAGE_SIZE;
+		b = qcom_tzmem_alloc(ctxdata->qtee->mempool, len, GFP_KERNEL);
+		if (!b)
 			return -ENOMEM;
-		}
 
-		memset(b, 0, bc.initial_size);
+		memset(b, 0, len);
 		memcpy(b, req, req_size);
 
 		/* Copy each patched buffer in and repoint the request at it. */
@@ -970,7 +966,6 @@ static int qseecom_tee_invoke_func(struct tee_context *ctx,
 
 out_free:
 		qcom_tzmem_free(b);
-		qcom_tzmem_pool_free(bp);
 
 		if (ret)
 			return ret;
