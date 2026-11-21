@@ -788,6 +788,18 @@ static void check_cpu_stall(struct rcu_data *rdp)
 	if ((rcu_stall_is_suppressed() && !READ_ONCE(rcu_kick_kthreads)) ||
 	    !rcu_gp_in_progress())
 		return;
+
+	/*
+	 * In suspend-to-idle, an interrupt that does not resume the system
+	 * runs the tick on the CPU that takes it, so jiffies advance, while
+	 * the other CPUs stay in s2idle with their ticks frozen and their
+	 * timers, the grace-period kthread's included, pending.  Over a long
+	 * sleep with frequent such interrupts these moments add up to the
+	 * stall timeout without anything being stuck.  s2idle_wake() restarts
+	 * the stall timeout when the sleep ends.
+	 */
+	if (idle_should_enter_s2idle())
+		return;
 	rcu_stall_kick_kthreads();
 
 	/*

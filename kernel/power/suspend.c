@@ -166,6 +166,13 @@ void s2idle_wake(void)
 
 	raw_spin_lock_irqsave(&s2idle_lock, flags);
 	if (s2idle_state > S2IDLE_STATE_NONE) {
+		/*
+		 * RCU does not check for CPU stalls while the CPUs are in
+		 * s2idle (see check_cpu_stall()); a grace period that has been
+		 * waiting through the sleep must not be reported as stalled on
+		 * the first tick after it.
+		 */
+		rcu_cpu_stall_reset();
 		s2idle_state = S2IDLE_STATE_WAKE;
 		swake_up_one(&s2idle_wait_head);
 	}
