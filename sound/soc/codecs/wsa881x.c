@@ -673,6 +673,7 @@ struct wsa881x_priv {
 	struct gpio_desc *sd_n;
 	int active_ports;
 	bool hw_init;
+	bool patch_registered;
 	bool port_prepared[WSA881X_MAX_SWR_PORTS];
 	bool port_enable[WSA881X_MAX_SWR_PORTS];
 };
@@ -685,8 +686,19 @@ static void wsa881x_init(struct wsa881x_priv *wsa881x)
 	if (wsa881x->hw_init)
 		return;
 
-	regmap_register_patch(wsa881x->regmap, wsa881x_rev_2_0,
-			      ARRAY_SIZE(wsa881x_rev_2_0));
+	/*
+	 * This runs on every attach. regmap_register_patch() appends to the
+	 * patch that regcache_sync() replays, so register it once and only
+	 * write it on later attaches.
+	 */
+	if (!wsa881x->patch_registered) {
+		regmap_register_patch(rm, wsa881x_rev_2_0,
+				      ARRAY_SIZE(wsa881x_rev_2_0));
+		wsa881x->patch_registered = true;
+	} else {
+		regmap_multi_reg_write_bypassed(rm, wsa881x_rev_2_0,
+						ARRAY_SIZE(wsa881x_rev_2_0));
+	}
 
 	/* Enable software reset output from soundwire slave */
 	regmap_update_bits(rm, WSA881X_SWR_RESET_EN, 0x07, 0x07);
