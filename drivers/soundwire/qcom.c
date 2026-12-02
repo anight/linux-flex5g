@@ -199,6 +199,8 @@ struct qcom_swrm_ctrl {
 	struct completion enumeration;
 	/* Port alloc/free lock */
 	struct mutex port_lock;
+	/* Serialises the two-step register accesses through the AHB bridge */
+	struct mutex ahb_lock;
 	struct clk *hclk;
 	int irq;
 	unsigned int version;
@@ -333,6 +335,12 @@ static int qcom_swrm_ahb_reg_read(struct qcom_swrm_ctrl *ctrl, int reg,
 	struct regmap *wcd_regmap = ctrl->regmap;
 	int ret;
 
+	/*
+	 * The bridge holds one read address: another access between writing it
+	 * and reading the data would return the value of a different register.
+	 */
+	guard(mutex)(&ctrl->ahb_lock);
+
 	/* pg register + offset */
 	ret = regmap_bulk_write(wcd_regmap, SWRM_AHB_BRIDGE_RD_ADDR_0,
 			  (u8 *)&reg, 4);
@@ -352,6 +360,13 @@ static int qcom_swrm_ahb_reg_write(struct qcom_swrm_ctrl *ctrl,
 {
 	struct regmap *wcd_regmap = ctrl->regmap;
 	int ret;
+
+	/*
+	 * Writing the address register performs the write with whatever the
+	 * data register holds, so the two must not be split by another write.
+	 */
+	guard(mutex)(&ctrl->ahb_lock);
+
 	/* pg register + offset */
 	ret = regmap_bulk_write(wcd_regmap, SWRM_AHB_BRIDGE_WR_DATA_0,
 			  (u8 *)&val, 4);
@@ -1670,6 +1685,7 @@ static int qcom_swrm_probe(struct platform_device *pdev)
 	ctrl->dev = dev;
 	dev_set_drvdata(&pdev->dev, ctrl);
 	mutex_init(&ctrl->port_lock);
+	mutex_init(&ctrl->ahb_lock);
 	init_completion(&ctrl->broadcast);
 	init_completion(&ctrl->enumeration);
 
